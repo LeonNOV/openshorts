@@ -1,0 +1,65 @@
+name: Build & Release DW-shorts (Windows only)
+
+# Windows x64 installer only. Same build script as a developer runs on their
+# own Windows machine (desktop/scripts/build-windows.mjs), so a green run
+# means the desktop build really works — and it MUST run on Windows: the
+# bundled Python is fetched for the host platform and pip can only install
+# wheels that match it, so a macOS run would bake a macOS interpreter into
+# the .exe.
+#
+# Trigger: workflow_dispatch from the Actions tab (defaults to the commit on
+# the default branch). The installer goes straight to a GitHub Release.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version for the installer and release, e.g. 1.1.0'
+        required: true
+        default: '1.1.0'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: dw-shorts-release-win-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-win:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Set up Python (for the build scripts only)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Build the Windows installer
+        working-directory: desktop
+        run: node scripts/build-windows.mjs
+
+      - name: Upload the Windows installer to the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: v${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          ls -lh desktop/dist/DW-shorts-*.exe
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --draft=true --title "DW-shorts $TAG"
+          else
+            gh release create "$TAG" --draft --title "DW-shorts $TAG" --generate-notes
+          fi
+          gh release upload "$TAG" desktop/dist/DW-shorts-*.exe --clobber
+          gh release edit "$TAG" --draft=false --latest
+          gh release view "$TAG" --json isDraft,assets \
+            --jq '"  published draft=\(.isDraft) assets=\([.assets[].name] | join(", "))"'
