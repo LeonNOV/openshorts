@@ -19,7 +19,12 @@ python-dotenv==1.2.2
 # install on 3.13 has dropped it. On 3.13 the newer mediapipe installs and the
 # pipeline falls back to YOLO person detection (coarser, but it works); on 3.12
 # and below the pinned version gives the precise face boxes.
-mediapipe==0.10.14; python_version < "3.13"
+#
+# 0.10.14 has no win_amd64 wheel at all (PyPI only publishes it for macOS /
+# Linux), so the Windows desktop bundle takes 0.10.21 — still 0.10.x, still
+# has mp.solutions, first version with a Windows wheel.
+mediapipe==0.10.14; python_version < "3.13" and sys_platform != "win32"
+mediapipe==0.10.21; python_version < "3.13" and sys_platform == "win32"
 mediapipe>=0.10.30; python_version >= "3.13"
 boto3==1.43.4
 
