@@ -10,7 +10,11 @@ faster-whisper==1.2.1
 # TypeError: open() got an unexpected keyword argument 'metadata_errors'.
 # 18.1.0 is the newest release that still has it.
 av==18.1.0
-py3langid==0.3.0
+# py3langid 0.3.0 requires numpy>=2, which fights every Windows mediapipe
+# 0.10.x (they pin numpy<2). 0.2.1 has the same classify() API and an
+# unpinned numpy, so the Windows bundle takes it; macOS/Linux keep 0.3.0.
+py3langid==0.2.1; sys_platform == "win32"
+py3langid==0.3.0; sys_platform != "win32"
 google-genai==1.75.0
 python-dotenv==1.2.2
 # MediaPipe's legacy `mp.solutions` face-detection API was removed in 0.10.30,
