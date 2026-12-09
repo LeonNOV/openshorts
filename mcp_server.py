@@ -66,30 +66,23 @@ TOOLS = [
         "name": "process_video",
         "title": "Process a video into short clips",
         "description": (
-            "Start clipping a video from its URL. OpenShorts downloads the "
-            "source itself, transcribes it, finds the most viral moments with AI "
-            "and renders vertical (9:16) clips. Captions and the AI hook line are "
-            "burned by default; pass captions=false or auto_hook=false to skip either. "
-            "Takes the URL as the user gave it; the video does not need to be "
-            "opened or transcribed beforehand. Returns a job_id immediately — the work takes minutes; "
-            "poll get_job_status or pass webhook_url to be called back. The "
-            "caller must own the content or hold the rights to process it "
-            "(confirm_rights)."
+            "Start clipping a video the caller uploaded with create_upload "
+            "(link download is not supported). OpenShorts transcribes the "
+            "source, finds the most viral moments with AI and renders vertical "
+            "(9:16) clips. Captions and the AI hook line are burned by default; "
+            "pass captions=false or auto_hook=false to skip either. Returns a "
+            "job_id immediately — the work takes minutes; poll get_job_status "
+            "or pass webhook_url to be called back. The caller must own the "
+            "content or hold the rights to process it (confirm_rights)."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "source_url": {
-                    "type": "string",
-                    "description": "Public video URL, passed through exactly as the user gave it "
-                                   "(YouTube watch/short/live URL or a direct video file URL). "
-                                   "The server does the downloading. Omit when using upload_id.",
-                },
                 "upload_id": {
                     "type": "string",
-                    "description": "Instead of source_url: the id from create_upload after the "
-                                   "file was PUT to its upload_url. Use when the user gave you a "
-                                   "video file rather than a link.",
+                    "description": "The id from create_upload after the file was PUT to its "
+                                   "upload_url. Required: link download is not supported, so "
+                                   "the video must be uploaded first.",
                 },
                 "auto_hook": {
                     "type": "boolean",
@@ -131,10 +124,6 @@ TOOLS = [
                 "webhook_secret": {
                     "type": "string",
                     "description": "Optional secret; the webhook body is then HMAC-SHA256 signed (X-OpenShorts-Signature).",
-                },
-                "force_low_quality": {
-                    "type": "boolean",
-                    "description": "Set true to proceed after a needs_confirmation low-resolution warning.",
                 },
                 "target_clips": {
                     "type": "integer", "minimum": 1, "maximum": 15,
@@ -382,15 +371,14 @@ async def _tool_process_video(client, args):
     if not args.get("confirm_rights"):
         return {"error": "confirm_rights must be true: the user must own the "
                          "content or hold the rights to process it."}, True
-    if not args.get("source_url") and not args.get("upload_id"):
-        return {"error": "Give source_url (a public video link) or upload_id (from create_upload)."}, True
+    if not args.get("upload_id"):
+        return {"error": ("Link download is not supported: upload the file with "
+                          "create_upload + PUT, then pass upload_id.")}, True
     body = {
-        "url": args.get("source_url"),
         "upload_id": args.get("upload_id"),
         "acknowledged": True,
         "layouts": args.get("layouts") or [],
         "output_format": args.get("output_format"),
-        "force_low_quality": bool(args.get("force_low_quality")),
         "webhook_url": args.get("webhook_url"),
         "webhook_secret": args.get("webhook_secret"),
     }
@@ -408,10 +396,6 @@ async def _tool_process_video(client, args):
     if resp.status_code >= 400:
         return _api_error(resp), True
     data = resp.json()
-    if data.get("needs_confirmation"):
-        data["hint"] = ("Source resolution is below the quality gate. Ask the "
-                        "user, then retry with force_low_quality=true to proceed.")
-        return data, False
     data["hint"] = ("Processing takes minutes. Poll get_job_status every 30-60s"
                     + ("" if body["webhook_url"] else " (or re-run with webhook_url for a callback)") + ".")
     return data, False

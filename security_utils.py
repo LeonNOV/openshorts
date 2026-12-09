@@ -1,6 +1,6 @@
 """Small, dependency-free SSRF guards shared by the download / scrape paths.
 
-The app fetches user-supplied URLs server-side (yt-dlp downloads, SaaS landing
+The app fetches user-supplied URLs server-side (webhooks, SaaS landing
 page scraping, actor-image download). Without a guard, a caller can point those
 at internal services or the cloud metadata endpoint (169.254.169.254) to read
 instance credentials. ``assert_public_url`` rejects non-HTTP(S) schemes and any

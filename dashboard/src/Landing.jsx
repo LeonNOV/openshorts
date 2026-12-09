@@ -1,5 +1,5 @@
 import React from 'react';
-import { Sparkles, Zap, Globe, FileVideo, Subtitles, Youtube, Instagram, Shield, Github, ArrowRight, Check, ChevronDown, Monitor, Cpu, Languages, Type, Upload, Scissors, Link2, Bot } from 'lucide-react';
+import { Sparkles, Zap, Globe, FileVideo, Subtitles, Youtube, Instagram, Shield, Github, ArrowRight, Check, ChevronDown, Monitor, Cpu, Languages, Type, Upload, Scissors, Bot } from 'lucide-react';
 import PricingSection from './components/PricingSection';
 import { useAuth } from './contexts/AuthContext';
 import './landing.css';
@@ -113,7 +113,7 @@ const SHOWCASE = [
   {
     id: 'autopilot', tab: 'autopilot',
     title: 'your channel, clipped on its own',
-    body: 'Connect YouTube and every new upload becomes clips, optionally scheduled to your socials one a day. On paid plans.',
+    body: 'Automatic channel clipping is coming back when link ingest does. Today the pipeline is upload-a-file and (on paid plans) schedule the clips to your socials.',
     media: { type: 'img', src: '/screens/autopilot-settings.webp', w: 920, h: 672, alt: 'Autopilot settings' },
   },
   {
@@ -251,7 +251,6 @@ const FAQItem = ({ question, answer, isOpen, onClick }) => (
 export default function Landing({ onLaunchApp }) {
   const { billingEnabled } = useAuth();
   const [openFaq, setOpenFaq] = React.useState(null);
-  const [heroUrl, setHeroUrl] = React.useState('');
   const [heroDemo, setHeroDemo] = React.useState(0);
   const [cropDemo, setCropDemo] = React.useState(0);
   // Floating CTA: shown once the hero's own input has scrolled away, hidden
@@ -269,14 +268,9 @@ export default function Landing({ onLaunchApp }) {
     return () => window.removeEventListener('scroll', onScroll);
   }, []);
 
-  // Hand the pasted link to the app: MediaInput picks it up on mount, so the
-  // user lands with their own video ready instead of on a pricing page.
+  // The CTA opens the app's upload flow: link download is not a feature here.
   const handleHeroSubmit = (e) => {
     e.preventDefault();
-    const url = heroUrl.trim();
-    if (url) {
-      try { localStorage.setItem('os_pending_url', url); } catch { /* ignore */ }
-    }
     onLaunchApp();
   };
 
@@ -407,7 +401,7 @@ export default function Landing({ onLaunchApp }) {
     },
     {
       question: "Can I automate OpenShorts from Claude, ChatGPT or n8n?",
-      answer: "Yes. OpenShorts has a native MCP server at mcp.openshorts.app/mcp plus a REST API with per-user keys and completion webhooks, so an AI agent can run the whole flow: submit a video URL, wait for processing, list the clips and publish them to TikTok, Instagram or YouTube. This is where the hosted service shines: an agent needs an endpoint that is always on, and the hosted one is, with the API key created in your account page in one click. The self-hosted edition serves the same /mcp endpoint, but only while your own machine is running. There is also a zero-dependency CLI (pip install openshorts) and an importable n8n workflow. Full guide at openshorts.app/mcp."
+      answer: "Yes. OpenShorts has a native MCP server at mcp.openshorts.app/mcp plus a REST API with per-user keys and completion webhooks, so an AI agent can run the whole flow: upload a video, wait for processing, list the clips and publish them to TikTok, Instagram or YouTube. This is where the hosted service shines: an agent needs an endpoint that is always on, and the hosted one is, with the API key created in your account page in one click. The self-hosted edition serves the same /mcp endpoint, but only while your own machine is running. There is also a zero-dependency CLI (pip install openshorts) and an importable n8n workflow. Full guide at openshorts.app/mcp."
     },
     {
       question: "What are the system requirements to run OpenShorts?",
@@ -470,33 +464,17 @@ export default function Landing({ onLaunchApp }) {
             </h1>
 
             <p className="hero-description text-muted max-w-2xl mb-8 leading-relaxed lowercase">
-              paste a youtube link or upload a podcast, stream or interview. the ai picks the 3 to 15 moments worth posting,
+              upload a podcast, stream or interview. the ai picks the 3 to 15 moments worth posting,
               reframes them to 9:16 around the people talking, and burns in the captions. ready for tiktok, reels and shorts in minutes.
             </p>
 
-            {/* The hero CTA is the product itself: paste a link and land in the
-                app with it loaded. Sign-in is asked for at generate time, not
-                before the user has seen anything. */}
+            {/* The hero CTA opens the app's upload flow (local files only). */}
             <form onSubmit={handleHeroSubmit} className="mb-5">
-              <div className="hero-input-row flex flex-col sm:flex-row items-stretch gap-3">
-                <div className="relative flex-1 min-w-0">
-                  <Link2 size={16} className="absolute left-4 top-1/2 -translate-y-1/2 text-muted pointer-events-none" />
-                  <input
-                    type="url"
-                    value={heroUrl}
-                    onChange={(e) => setHeroUrl(e.target.value)}
-                    placeholder="paste a video link"
-                    className="input-field pl-11"
-                    aria-label="Video link"
-                  />
-                </div>
+              <div className="hero-input-row flex items-center gap-3">
                 <button type="submit" className="btn-primary whitespace-nowrap">
-                  get free clips
-                  <ArrowRight size={16} />
-                </button>
-                <button type="button" onClick={onLaunchApp} className="btn-ghost whitespace-nowrap">
                   <Upload size={16} />
-                  upload a file
+                  upload a video · get free clips
+                  <ArrowRight size={16} />
                 </button>
               </div>
             </form>
@@ -669,7 +647,6 @@ export default function Landing({ onLaunchApp }) {
               type="button"
               onClick={() => {
                 window.scrollTo({ top: 0, behavior: 'smooth' });
-                document.querySelector('.hero-input-row input')?.focus({ preventScroll: true });
               }}
               className="btn-primary whitespace-nowrap"
             >
@@ -1024,18 +1001,9 @@ export default function Landing({ onLaunchApp }) {
         aria-hidden={!stickyCta}
         className={`fixed z-40 bottom-4 left-1/2 -translate-x-1/2 w-[calc(100%-2rem)] max-w-xl flex items-center gap-2 p-2 rounded-full border border-rule bg-paper2/95 backdrop-blur shadow-2xl transition-all duration-300 ${stickyCta ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-6 pointer-events-none'}`}
       >
-        <Link2 size={16} className="ml-3 text-muted shrink-0 hidden sm:block" />
-        <input
-          type="url"
-          value={heroUrl}
-          onChange={(e) => setHeroUrl(e.target.value)}
-          placeholder="paste a video link"
-          tabIndex={stickyCta ? 0 : -1}
-          className="flex-1 min-w-0 bg-transparent outline-none text-sm text-ink placeholder:text-muted px-2"
-          aria-label="Video link"
-        />
-        <button type="submit" tabIndex={stickyCta ? 0 : -1} className="btn-primary whitespace-nowrap rounded-full text-sm">
-          get free clips <ArrowRight size={14} />
+        <button type="submit" tabIndex={stickyCta ? 0 : -1} className="btn-primary whitespace-nowrap rounded-full text-sm mx-auto">
+          <Upload size={14} />
+          upload a video · get free clips <ArrowRight size={14} />
         </button>
       </form>
 
@@ -1046,8 +1014,6 @@ export default function Landing({ onLaunchApp }) {
           <nav aria-label="Guides and comparisons" className="border-t border-rule pt-6 mb-6 flex flex-wrap items-center gap-x-6 gap-y-2 text-sm lowercase text-muted">
             <a href="/free-ai-clip-generator" className="hover:text-ink transition-colors">free ai clip generator</a>
             <a href="/tools" className="hover:text-ink transition-colors">free tools</a>
-            <a href="/youtube-transcript-generator" className="hover:text-ink transition-colors">youtube transcript generator</a>
-            <a href="/youtube-tag-generator" className="hover:text-ink transition-colors">youtube tag generator</a>
             <a href="/video-aspect-ratio-converter" className="hover:text-ink transition-colors">video to 9:16 converter</a>
             <a href="/auto-clip" className="hover:text-ink transition-colors">auto clip</a>
             <a href="/youtube-automation" className="hover:text-ink transition-colors">youtube automation</a>

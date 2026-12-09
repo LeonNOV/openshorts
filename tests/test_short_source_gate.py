@@ -1,11 +1,11 @@
 """HTTP tests for the too-short-source gate on /api/process.
 
-A 24s YouTube Short cannot yield 15-60s clips: Gemini returns nothing and the
-job dies with "no usable clips" after burning managed minutes (prod 20-ago).
-The gate rejects such sources at submit, on all three ingest paths, with the
-duration probes stubbed at their seams (_probe_youtube_quality for URLs,
-_media_duration_seconds for local files). Probe failures (duration 0) fail
-open — the job starts normally.
+A 24s Short cannot yield 15-60s clips: the model returns nothing and the job
+dies with "no usable clips" after burning managed minutes (prod 20-ago). The
+gate rejects such sources at submit on the local ingest paths, with the
+duration probe stubbed at its seam (_media_duration_seconds). URL sources are
+a blanket 400 now - the link download feature is removed. Probe failures
+(duration 0) fail open — the job starts normally.
 """
 
 import asyncio
@@ -40,45 +40,18 @@ def dirs(tmp_path, monkeypatch):
     return out_root, up_root
 
 
-def _stub_probe(monkeypatch, duration, max_height=1080):
-    async def _probe(url):
-        return {"max_height": max_height, "duration": duration}
-    monkeypatch.setattr(app_module, "_probe_youtube_quality", _probe)
+def test_source_url_is_refused(dirs):
+    resp = _post_process({"url": "https://www.youtube.com/watch?v=short",
+                          "acknowledged": True})
+    assert resp.status_code == 403
+    assert "已移除链接" in resp.json()["detail"]
 
 
-def test_short_url_source_is_rejected(dirs, monkeypatch):
-    _stub_probe(monkeypatch, duration=24)
-    resp = _post_process({"url": "https://www.youtube.com/watch?v=short", "acknowledged": True})
-    assert resp.status_code == 400
-    assert "24s" in resp.json()["detail"]
-
-
-def test_short_url_rejected_even_with_force_low_quality(dirs, monkeypatch):
-    """force_low_quality skips the quality confirm, not the short-source gate."""
-    _stub_probe(monkeypatch, duration=24, max_height=360)
+def test_source_url_is_refused_even_with_force_low_quality(dirs):
+    # The flag is a no-op leftover; the URL is refused either way.
     resp = _post_process({"url": "https://www.youtube.com/watch?v=short",
                           "acknowledged": True, "force_low_quality": True})
-    assert resp.status_code == 400
-
-
-def test_unknown_duration_fails_open(dirs, monkeypatch):
-    _stub_probe(monkeypatch, duration=0)
-    resp = _post_process({"url": "https://www.youtube.com/watch?v=ok", "acknowledged": True})
-    assert resp.status_code == 200
-    assert "job_id" in resp.json()
-
-
-def test_long_url_source_passes(dirs, monkeypatch):
-    _stub_probe(monkeypatch, duration=600)
-    resp = _post_process({"url": "https://www.youtube.com/watch?v=ok", "acknowledged": True})
-    assert resp.status_code == 200
-
-
-def test_gate_disabled_lets_short_sources_through(dirs, monkeypatch):
-    _stub_probe(monkeypatch, duration=24)
-    monkeypatch.setattr(app_module, "MIN_SOURCE_SECONDS", 0)
-    resp = _post_process({"url": "https://www.youtube.com/watch?v=short", "acknowledged": True})
-    assert resp.status_code == 200
+    assert resp.status_code == 403
 
 
 def test_short_upload_is_rejected_and_cleaned_up(dirs, monkeypatch):

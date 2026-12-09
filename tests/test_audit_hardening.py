@@ -1,11 +1,8 @@
 """Hardening from the 22-sep-2026 audit, pinned at the HTTP surface.
 
-- /api/process refuses a tailnet / private URL before any probe runs, and the
-  quality probe runs only AFTER the metering step (balance, job limit, the
-  hourly probe cap), handing the reservation back when it refuses the job.
-- A metered whole-video URL job carries SOURCE_CAP_MINUTES = the reserved
-  minutes, in the job env and in the resume manifest.
-- main.py and the probe get an environment without the server secrets.
+- /api/process refuses EVERY source URL at submit (link download is removed;
+  the old SSRF surface is unreachable). A URL is 403 url_ingest_disabled.
+- main.py gets an environment without the server secrets.
 - Thumbnail publish status, thumbnail generation and render status are
   owner-only in cloud mode.
 - The public /video/{id} page escapes everything it interpolates.
@@ -33,6 +30,13 @@ def _post_process(body):
                         headers={"X-Gemini-Key": "test-key"})
 
 
+def _post_file(data=None):
+    return _client_call("post", "/api/process",
+                        files={"file": ("src.mp4", b"fake-bytes", "video/mp4")},
+                        data=data or {"acknowledged": "true"},
+                        headers={"X-Gemini-Key": "test-key"})
+
+
 @pytest.fixture()
 def dirs(tmp_path, monkeypatch):
     out_root = tmp_path / "output"
@@ -55,7 +59,7 @@ def calls(monkeypatch):
         order.append("probe")
         return order_probe_result[0]
 
-    async def _reserve(request, url, input_path, job_id, max_minutes=None):
+    async def _reserve(request, input_path, job_id, max_minutes=None):
         order.append("reserve")
         request.state.reserved_minutes = 12
         return 7, 1, "res-1", "starter", None
@@ -67,16 +71,9 @@ def calls(monkeypatch):
         async def release_reservation(rid):
             released.append(rid)
 
-    order_probe_result = [{"max_height": 1080, "duration": 600}]
-    monkeypatch.setattr(app_module, "_probe_youtube_quality", _probe)
     monkeypatch.setattr(app_module, "reserve_process_minutes", _reserve)
     monkeypatch.setattr(app_module, "_metering", _FakeMetering)
-    monkeypatch.setattr(app_module, "_validate_source_url", _allow_url)
-    return {"order": order, "released": released, "probe_result": order_probe_result}
-
-
-async def _allow_url(url):
-    return None
+    return {"order": order, "released": released}
 
 
 # --------------------------------------------------------------------------- #
@@ -84,89 +81,52 @@ async def _allow_url(url):
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("url", [
     "http://100.101.1.2:22/",
-    "http://100.90.3.4:8080/admin",
     "http://127.0.0.1:8000/health",
     "file:///etc/passwd",
+    "https://www.youtube.com/watch?v=ok",
+    "https://www.youtube.com/results?search_query=x",
 ])
-def test_unsafe_url_is_refused_before_any_probe(dirs, monkeypatch, url):
-    probed = []
-
-    async def _probe(u):
-        probed.append(u)
-        return {}
-    monkeypatch.setattr(app_module, "_probe_youtube_quality", _probe)
+def test_any_source_url_is_refused_before_any_fetch(dirs, monkeypatch, url):
+    """Link download is gone: every URL is refused at submit, so nothing is
+    ever fetched (the old SSRF surface cannot be reached)."""
     resp = _post_process({"url": url, "acknowledged": True})
-    assert resp.status_code == 400
-    assert probed == []
+    assert resp.status_code == 403
+    assert "已移除链接" in resp.json()["detail"]
     assert os.listdir(dirs) == []
 
 
-def test_youtube_search_page_is_refused_before_any_probe(dirs, monkeypatch):
-    probed = []
-
-    async def _probe(u):
-        probed.append(u)
-        return {}
-    monkeypatch.setattr(app_module, "_probe_youtube_quality", _probe)
-    monkeypatch.setattr("security_utils.assert_public_url", lambda u: u)
-    resp = _post_process({"url": "https://www.youtube.com/results?search_query=x",
-                          "acknowledged": True})
+def test_short_source_is_rejected_before_any_reservation(dirs, calls, monkeypatch):
+    monkeypatch.setattr(app_module, "_media_duration_seconds", lambda p: 20.0)
+    resp = _post_file()
     assert resp.status_code == 400
-    assert "search results" in resp.json()["detail"]
-    assert probed == []
-
-
-def test_quality_probe_runs_after_metering(dirs, calls):
-    resp = _post_process({"url": "https://www.youtube.com/watch?v=ok", "acknowledged": True})
-    assert resp.status_code == 200, resp.text
-    assert calls["order"] == ["reserve", "probe"]
-    assert calls["released"] == []
-
-
-def test_low_quality_confirmation_releases_the_reservation(dirs, calls):
-    calls["probe_result"][0] = {"max_height": 360, "duration": 600}
-    resp = _post_process({"url": "https://www.youtube.com/watch?v=lowq", "acknowledged": True})
-    assert resp.status_code == 200
-    assert resp.json()["needs_confirmation"] is True
-    assert calls["released"] == ["res-1"]
-    assert os.listdir(dirs) == []          # no orphan job dir
-    assert app_module.jobs == {}
-
-
-def test_short_source_rejection_releases_the_reservation(dirs, calls):
-    calls["probe_result"][0] = {"max_height": 1080, "duration": 20}
-    resp = _post_process({"url": "https://www.youtube.com/watch?v=short", "acknowledged": True})
-    assert resp.status_code == 400
-    assert calls["released"] == ["res-1"]
+    # Refused before any minutes are reserved: nothing to hand back.
+    assert calls["order"] == [] and calls["released"] == []
     assert os.listdir(dirs) == []
 
 
-def test_metered_url_job_is_capped_at_the_reserved_minutes(dirs, calls):
-    resp = _post_process({"url": "https://www.youtube.com/watch?v=ok", "acknowledged": True})
-    job_id = resp.json()["job_id"]
-    job = app_module.jobs[job_id]
-    assert job["env"]["SOURCE_CAP_MINUTES"] == "12"
-    assert "MAX_SOURCE_MINUTES" not in job["env"]
-    manifest = json.load(open(os.path.join(dirs, job_id, app_module._RESUME_FILE)))
-    assert manifest["source_cap_minutes"] == 12
-
-
-def test_resumed_job_keeps_its_safety_cap(dirs, monkeypatch):
+def test_resumed_job_ignores_legacy_link_download_fields(dirs, monkeypatch):
+    """Old manifests may still carry source_cap_minutes / skip_statics (they fed
+    the removed link-download path). Resume must ignore them - and never leak a
+    stale SOURCE_CAP_MINUTES from the parent env into the child."""
     monkeypatch.setattr(app_module, "INSTANCE_ID", "me")
     monkeypatch.setattr(app_module, "_draining", False)
     monkeypatch.setattr(app_module, "_running_jobs", set())
-    for name, cap in (("capped", 12), ("plain", None)):
+    for name, extra in (("legacy", {"source_cap_minutes": 12,
+                                    "skip_statics": True}), ("plain", {})):
         d = dirs / name
         d.mkdir()
-        (d / app_module._RESUME_FILE).write_text(json.dumps({
-            "cmd": ["python", "main.py"], "priority": 2, "user_id": None,
-            "reservation_id": f"res-{name}", "watermark": False, "attempts": 0,
-            "source_cap_minutes": cap,
-        }))
+        payload = {"cmd": ["python", "main.py"], "priority": 2, "user_id": None,
+                   "reservation_id": f"res-{name}", "watermark": False,
+                   "attempts": 0}
+        payload.update(extra)
+        (d / app_module._RESUME_FILE).write_text(json.dumps(payload))
     monkeypatch.setenv("SOURCE_CAP_MINUTES", "3")  # a stale value must not leak in
+    monkeypatch.setenv("DOWNLOAD_SKIP_STATICS", "1")
     app_module._resume_interrupted_jobs()
-    assert app_module.jobs["capped"]["env"]["SOURCE_CAP_MINUTES"] == "12"
-    assert "SOURCE_CAP_MINUTES" not in app_module.jobs["plain"]["env"]
+    for name in ("legacy", "plain"):
+        env = app_module.jobs[name]["env"]
+        assert "SOURCE_CAP_MINUTES" not in env
+        assert "DOWNLOAD_SKIP_STATICS" not in env
 
 
 # --------------------------------------------------------------------------- #
@@ -194,7 +154,7 @@ def test_pipeline_code_reads_none_of_the_dropped_secrets():
     import ast
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     local = {f[:-3] for f in os.listdir(root) if f.endswith(".py")}
-    seen, stack = set(), ["main", "quality_probe"]
+    seen, stack = set(), ["main"]
     while stack:
         mod = stack.pop()
         if mod in seen:
@@ -218,7 +178,9 @@ def test_pipeline_code_reads_none_of_the_dropped_secrets():
 def test_job_env_has_no_server_secrets(dirs, calls, monkeypatch):
     monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_live_x")
     monkeypatch.setenv("JWT_SECRET", "jwt")
-    resp = _post_process({"url": "https://www.youtube.com/watch?v=ok", "acknowledged": True})
+    monkeypatch.setattr(app_module, "_media_duration_seconds", lambda p: 600.0)
+    resp = _post_file()
+    assert resp.status_code == 200, resp.text
     env = app_module.jobs[resp.json()["job_id"]]["env"]
     assert "STRIPE_SECRET_KEY" not in env and "JWT_SECRET" not in env
     assert env["GEMINI_API_KEY"] == "test-key"

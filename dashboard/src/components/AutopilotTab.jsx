@@ -16,7 +16,7 @@ const PLATFORM_LABELS = { tiktok: 'TikTok', instagram: 'Instagram', youtube: 'Yo
 
 const ERROR_TEXT = {
   plan_required: 'Autopilot is paused: it needs an active Starter, Creator or Pro plan.',
-  youtube_not_connected: 'Connect your YouTube channel so Autopilot can see your new videos.',
+  youtube_not_connected: 'Channel watch is paused in this build (link ingest was removed).',
   youtube_reauth_required: 'YouTube asked to reconnect your channel. Reconnect it to keep Autopilot running.',
   channel_unavailable: 'We could not read your channel on the last check. We will try again shortly.',
 };
@@ -167,7 +167,7 @@ export default function AutopilotTab({ onOpenProject, onUpgrade, justConnected }
     const s = await save(on ? { enabled: true, rights_ack: true } : { enabled: false });
     if (s) {
       track(on ? 'AutopilotEnabled' : 'AutopilotDisabled', { props: { autopublish: String(!!s.autopublish) } });
-      setNotice(on ? 'Autopilot is on. Your next video will be clipped automatically.' : 'Autopilot paused.');
+      setNotice(on ? 'Autopilot is saved as on, but automatic channel clipping is paused in this build (link ingest was removed). Upload a file instead.' : 'Autopilot paused.');
     }
   }, [save]);
 
@@ -286,7 +286,7 @@ export default function AutopilotTab({ onOpenProject, onUpgrade, justConnected }
         <div className="flex items-start justify-between gap-4">
           <div>
             <p className="eyebrow mb-1">02 · AUTOPILOT</p>
-            <p className="text-ink">{s.enabled ? 'on: new videos are clipped automatically' : 'off'}</p>
+            <p className="text-ink">{s.enabled ? 'saved as on · auto-clip paused in this build (no link ingest)' : 'off'}</p>
             <p className="text-muted text-sm mt-1">
               Only videos you publish from now on. Up to {limits.daily_auto || 1} video a day, the first
               {' '}{s.max_minutes || 30} minutes of each. Shorts are skipped.

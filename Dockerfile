@@ -35,7 +35,7 @@ FROM python:3.11-slim
 
 WORKDIR /app
 
-# Install FFmpeg, OpenCV deps, Node.js + npm + git (for yt-dlp JS + bgutil build).
+# Install FFmpeg and OpenCV deps.
 # fontconfig + fonts-liberation back the subtitle font choices: without real
 # fonts libass falls back to DejaVu for every UI option (issue #57).
 # fonts-noto-core (~42 MB) is the glyph fallback for every other script:
@@ -49,25 +49,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libsm6 \
     libxext6 \
     libxrender1 \
-    nodejs \
-    npm \
-    git \
     fontconfig \
     fonts-liberation \
     fonts-noto-core \
     fonts-noto-color-emoji \
     && rm -rf /var/lib/apt/lists/*
-
-# Deno JS runtime — required by yt-dlp for some extractor challenges.
-COPY --from=denoland/deno:bin /deno /usr/local/bin/deno
-
-# Helper token provider, baked in as a local Node script (no separate service).
-RUN git clone --depth 1 https://github.com/Brainicism/bgutil-ytdlp-pot-provider /opt/bgutil-provider \
-    && cd /opt/bgutil-provider/server \
-    && npm install --no-audit --no-fund \
-    && npx tsc \
-    && npm cache clean --force
-ENV BGUTIL_SCRIPT_PATH=/opt/bgutil-provider/server/build/generate_once.js
 
 # Copy virtual env from builder
 COPY --from=builder /opt/venv /opt/venv
@@ -80,9 +66,6 @@ ENV PYTHONUNBUFFERED=1
 # runtime for compute (CUDA) + video (NVENC) driver libs.
 ENV LD_LIBRARY_PATH=/opt/venv/lib/python3.11/site-packages/nvidia/cublas/lib:/opt/venv/lib/python3.11/site-packages/nvidia/cudnn/lib:/opt/venv/lib/python3.11/site-packages/nvidia/cuda_runtime/lib:/opt/venv/lib/python3.11/site-packages/nvidia/cu13/lib
 ENV NVIDIA_DRIVER_CAPABILITIES=compute,video,utility
-
-# Latest yt-dlp (nightly — it updates frequently) plus its helper plugin.
-RUN pip install --upgrade --pre --no-cache-dir "yt-dlp[default]" bgutil-ytdlp-pot-provider
 
 # Copy application code
 COPY . .

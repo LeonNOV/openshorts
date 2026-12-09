@@ -29,24 +29,17 @@ The public `/gta-5-clips` page states the silent-footage thresholds and ceiling
 (see `clip-selection.md`); if that behaviour changes, change
 `dashboard/seo/pages.js` too.
 
-## Free tools (`/tools`, `free_tools.py`)
+## Free tools (`/tools`)
 
-- The router is always mounted. `GET /api/tools/youtube-transcript` reads the
-  captions a video **already has** on YouTube via yt-dlp (never the GPU, never
-  media). Routes: the `STATIC_PROXY_URLS` only (anonymous, then the cookies),
-  direct when there are none; **never** the per-GB `PROXY_URL`. A static route
-  that answers with zero formats and zero captions is a degraded route, not a
-  "no captions" verdict.
-- `POST /api/tools/youtube-metadata` is one Gemini text call (tags / titles /
-  description) with the managed key.
-- Per-IP windows + a global daily cap per tool, 24 h cache (also for
-  "no captions" / "unavailable").
-- Pages: `seo/tools.js` (hub + 3 tools) and `seo/autopilot-pages.js`
+- The YouTube transcript / metadata tools (and `free_tools.py`, their API) were
+  removed together with link download: both needed a server-side fetch of a
+  YouTube URL. The 9:16 converter stays — it runs **in the browser** with
+  mediabunny/WebCodecs (no upload, no API).
+- Pages: `seo/tools.js` (hub + the converter) and `seo/autopilot-pages.js`
   (`/auto-clip`, `/youtube-automation`). A tool page carries `tool: {entry, html}`:
   the form is in the static HTML, the behaviour is a Vite entry in
   `dashboard/tools/*.js` (`vite.config.js` rollupOptions.input) that
-  `vite-plugin-seo.js` looks up by name in the bundle. The 9:16 converter runs
-  in the browser with mediabunny/WebCodecs (no upload).
+  `vite-plugin-seo.js` looks up by name in the bundle.
 
 ## Attribution
 

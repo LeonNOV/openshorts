@@ -14,7 +14,7 @@ export default defineConfig({
   // into #root and emits the static /alternatives pages, sitemap.xml and
   // llms.txt. See vite-plugin-seo.js.
   plugins: [react(), seo()],
-  // The free tools (/youtube-transcript-generator and friends) are static
+  // The free tools (/video-aspect-ratio-converter) are static
   // pages emitted by seo(); their behaviour ships as small standalone entries
   // with no React in them. vite-plugin-seo.js finds each entry's hashed file
   // name in the bundle and adds the <script> to its page.
@@ -22,8 +22,6 @@ export default defineConfig({
     rollupOptions: {
       input: {
         main: 'index.html',
-        'tool-transcript': 'tools/transcript.js',
-        'tool-metadata': 'tools/metadata.js',
         'tool-vertical': 'tools/vertical.js',
       },
     },

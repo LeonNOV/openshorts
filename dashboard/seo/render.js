@@ -302,8 +302,6 @@ const footer = (_related) => `
   </div>
   <div class="row">
     <a href="/tools">Free tools</a>
-    <a href="/youtube-transcript-generator">YouTube transcript generator</a>
-    <a href="/youtube-tag-generator">YouTube tag, title and description generator</a>
     <a href="/video-aspect-ratio-converter">Video to 9:16 converter</a>
     <a href="/auto-clip">Auto clip</a>
     <a href="/youtube-automation">YouTube automation</a>

@@ -95,8 +95,7 @@ Speed at equal quality:
   wall time and the GPU decode counters, to compare pipeline versions per job.
 
 Tried and dropped: `scale_cuda`/`scale_npp` for the analysis frames (their
-pixels differ from swscale's, so the detectors would see other frames); yt-dlp chunking/concurrent fragments (no
-gain). Method for such changes: record Gemini decisions once and replay them,
+pixels differ from swscale's, so the detectors would see other frames). Method for such changes: record Gemini decisions once and replay them,
 run old and new code side by side, compare clips by decoded-frame MD5 / SSIM.
 
 ## Parakeet writes some English in Cyrillic

@@ -5,9 +5,9 @@ Two producers:
   paid bytes summed over every attempt that used the per-GB proxy, and the
   error text of each free attempt that failed first). ``app.py``'s log reader
   parses it and calls :func:`record_download` when the job ends.
-- ``cloud.metering.probe_url_minutes`` appends an event when the duration
-  probe had to reach the paid proxy; ``app.py`` drains those right after the
-  probe with :func:`drain_probe_events`.
+- ``cloud.metering`` used to append an event when a URL duration probe had
+  to reach the paid proxy (link download is removed); the list stays empty
+  and ``app.py`` still drains it with :func:`drain_probe_events`.
 
 Both persist a ``proxy_usage`` row (best effort) and page the admin. The
 alert has a short cooldown that folds a burst into one message: on a day like
@@ -24,7 +24,7 @@ import time
 from typing import Optional
 from urllib.parse import urlparse
 
-PAID_LABELS = {"HD", "fallback"}       # download attempts billed per GB (main.plan_download_attempts)
+PAID_LABELS = {"HD", "fallback"}       # per-GB download attempt labels (legacy)
 ALERT_COOLDOWN_SECONDS = 300
 
 # Hard ceiling on paid-proxy traffic per UTC day. Above it the paid proxy is

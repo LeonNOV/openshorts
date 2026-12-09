@@ -76,24 +76,20 @@ TIKTOK_POST_MODE = os.environ.get("TIKTOK_POST_MODE", "MEDIA_UPLOAD").strip()
 OUTPUT_MAX_GB = int(os.environ.get("OUTPUT_MAX_GB", "25"))
 # Same idea for source uploads, which are the biggest single files on disk.
 UPLOADS_MAX_GB = int(os.environ.get("UPLOADS_MAX_GB", "15"))
-# Pre-flight quality gate: warn before processing a YouTube source below this
-# height (0 disables). Only applies to URLs; uploads are whatever the user gave.
-QUALITY_GATE_MIN_HEIGHT = int(os.environ.get("QUALITY_GATE_MIN_HEIGHT", "720"))
-# Reject sources shorter than this before starting (0 disables). A 24s YouTube
-# Short cannot yield 15-60s clips: Gemini returns nothing, the job burns
-# managed minutes and dies with "no usable clips" (prod 20-ago: 3 of 5 recent
-# failures were exactly this, one user retrying the same 24s video).
+# Reject sources shorter than this before starting (0 disables). A 24s Short
+# cannot yield 15-60s clips: the model returns nothing, the job burns managed
+# minutes and dies with "no usable clips" (prod 20-ago: 3 of 5 recent failures
+# were exactly this, one user retrying the same 24s video).
 MIN_SOURCE_SECONDS = int(os.environ.get("MIN_SOURCE_SECONDS", "45"))
-QUALITY_PROBE_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "quality_probe.py")
 # The job pipeline runs as a child process. Its script path must be ABSOLUTE:
 # a relative "main.py" resolves against the child's cwd, which is the data
 # directory in a desktop build (the bundled source tree lives in app_src, not
 # in the cwd) — the job then dies with "can't open file '.../main.py'".
 MAIN_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "main.py")
 
-# Server credentials the pipeline subprocesses (main.py, quality_probe.py) never
+# Server credentials the pipeline subprocesses (main.py) never
 # read: main.py and everything it imports use GEMINI_API_KEY / LLM_* / the
-# proxies / YOUTUBE_COOKIES and nothing from cloud/. A child that runs yt-dlp
+# proxies / cookies and nothing from cloud/. A child that needs network
 # and ffmpeg on user-supplied URLs and files has no business holding the
 # Stripe key, the JWT signing secret or the database password; one exploit
 # in that stack would otherwise hand over all of them.
@@ -120,7 +116,6 @@ def child_env(base=None):
     return env
 
 
-DISABLE_YOUTUBE_URL = os.environ.get("DISABLE_YOUTUBE_URL", "false").lower() in ("1", "true", "yes")
 
 # Every log line in this module is emoji-prefixed, and a Windows console is
 # cp1252 by default. _recover_jobs_from_disk() prints one during startup, so
@@ -418,7 +413,7 @@ def free_overflow(plan, minutes_required, minutes_remaining, max_minutes, proces
     return None, remaining
 
 
-async def reserve_process_minutes(request, url, input_path, job_id, max_minutes=None):
+async def reserve_process_minutes(request, input_path, job_id, max_minutes=None):
     """Meter a managed /api/process request.
 
     Returns (user_id, priority, reservation_id, plan, partial).
@@ -453,11 +448,10 @@ async def reserve_process_minutes(request, url, input_path, job_id, max_minutes=
         raise HTTPException(status_code=429,
                             detail="You already have the maximum number of jobs running. Please wait.")
 
-    # Out of minutes -> 402 before probing. The probe is a real yt-dlp metadata
-    # fetch through the download proxies, and every job costs at least one
-    # minute, so a user at zero can be turned away without spending bandwidth on
-    # a duration we are about to reject anyway (4 of 12 submissions in the
-    # 21-aug-2026 sample were quota 402s that had already paid for their probe).
+    # Out of minutes -> 402 before probing. The probe is a real ffprobe on the
+    # local file, and every job costs at least one minute, so a user at zero can
+    # be turned away without reading a duration we are about to reject anyway
+    # (4 of 12 submissions in the 21-aug-2026 sample were quota 402s).
     balance = await _metering.get_balance(user.id)
     if balance["remaining"] < 1:
         _maybe_send_quota_email(user)
@@ -481,18 +475,8 @@ async def reserve_process_minutes(request, url, input_path, job_id, max_minutes=
         pass
     loop = asyncio.get_event_loop()
     try:
-        if url:
-            minutes = await loop.run_in_executor(
-                None, functools.partial(_metering.probe_url_minutes, url,
-                                        allow_paid=paid_allowed))
-        else:
-            minutes = await loop.run_in_executor(None, _metering.probe_file_minutes, input_path)
+        minutes = await loop.run_in_executor(None, _metering.probe_file_minutes, input_path)
     except Exception as e:
-        from yt_clients import NotASingleVideo
-        if isinstance(e, NotASingleVideo):
-            raise HTTPException(status_code=400, detail=(
-                f"{e} Paste the link of one video (youtube.com/watch?v=... "
-                "or youtu.be/...)."))
         raise HTTPException(status_code=400,
                             detail="Could not determine the video duration. Try a different source.")
     finally:
@@ -504,9 +488,6 @@ async def reserve_process_minutes(request, url, input_path, job_id, max_minutes=
         except Exception:
             pass
     minutes = max(1, math.ceil(minutes))
-    # The probe already learned whether this video is bot-checked on every
-    # static IP; the download skips those attempts then (DOWNLOAD_SKIP_STATICS).
-    request.state.skip_statics = bool(url) and _metering.pop_statics_bot_checked(url)
 
     # Free account past its balance: the first video (up to
     # FIRST_VIDEO_MAX_MINUTES) is clipped whole for the balance; any other is
@@ -533,10 +514,8 @@ async def reserve_process_minutes(request, url, input_path, job_id, max_minutes=
         reserve, partial = plan_partial_minutes(minutes, balance["remaining"], max_minutes)
     try:
         reservation_id = await _metering.reserve_minutes(user.id, reserve, job_id)
-        # Read by process_endpoint for the download's safety cut
-        # (SOURCE_CAP_MINUTES); kept off the return tuple on purpose. A granted
-        # first video is processed whole, so its cap is the probed length.
-        request.state.reserved_minutes = minutes if grant is not None else reserve
+        # Kept off the return tuple on purpose. A granted first video is
+        # processed whole, so its cap is the probed length.
         request.state.first_video = grant is not None
         if grant is not None:
             try:
@@ -584,7 +563,7 @@ async def require_managed_entitlement(request):
     """Gate a managed compute endpoint that doesn't resolve a Gemini key itself.
 
     Some endpoints (subtitle/hook FFmpeg re-encodes, render proxy, the thumbnail
-    upload that kicks off a YouTube download + Whisper) do expensive server work
+    upload that kicks off Whisper) do expensive server work
     without ever calling ``resolve_gemini``, so nothing was stopping an anonymous
     or non-entitled caller from driving unbounded compute in cloud mode. In cloud
     mode this rejects them with 402; it's a no-op for self-host (BILLING off).
@@ -1176,7 +1155,7 @@ PROXY_DRAIN_SECONDS = float(os.environ.get("PROXY_DRAIN_SECONDS", "20"))
 # Once uvicorn has the signal it closes within --timeout-graceful-shutdown
 # (15 s), but the interpreter then waits for non-daemon threads, and a
 # request cancelled mid-flight can leave an executor thread stuck in a
-# network probe (yt-dlp) for as long as that takes. Seen 2026-08-25: "Finished
+# network probe for as long as that takes. Seen 2026-08-25: "Finished
 # server process" printed, container alive until the 900 s SIGKILL, deploy
 # stuck in "Removing old containers". So the process is ended outright a
 # little after uvicorn was told to stop. Jobs are already drained by then.
@@ -1427,8 +1406,7 @@ def _install_drain_signal_handler():
 
 def _write_resume_manifest(job_id, cmd, priority, user_id, reservation_id, watermark,
                            webhook_url=None, webhook_secret=None, base_url=None,
-                           partial=None, source_cap_minutes=None, skip_statics=False,
-                           via_api_key=False):
+                           partial=None, via_api_key=False):
     try:
         path = os.path.join(OUTPUT_DIR, job_id, _RESUME_FILE)
         with open(path, "w") as f:
@@ -1445,13 +1423,9 @@ def _write_resume_manifest(job_id, cmd, priority, user_id, reservation_id, water
                 "webhook_url": webhook_url,
                 "webhook_secret": webhook_secret,
                 "base_url": base_url,
-                # A resumed job downloads the source again, so the cut must
-                # travel with it: only these minutes were reserved.
+                # The cut must travel with a resume: only these minutes were
+                # reserved (partial jobs).
                 "partial": partial,
-                # Same reason for the whole-video jobs' safety cap.
-                "source_cap_minutes": source_cap_minutes,
-                # The probe's "statics bot-checked for this video" verdict.
-                "skip_statics": bool(skip_statics),
                 "via_api_key": bool(via_api_key),
             }, f)
     except Exception as e:
@@ -1548,14 +1522,10 @@ def _resume_interrupted_jobs() -> set:
             env["MAX_SOURCE_MINUTES"] = str(partial["processed_minutes"])
         else:
             env.pop("MAX_SOURCE_MINUTES", None)
-        if m.get("source_cap_minutes"):
-            env["SOURCE_CAP_MINUTES"] = str(m["source_cap_minutes"])
-        else:
-            env.pop("SOURCE_CAP_MINUTES", None)
-        if m.get("skip_statics"):
-            env["DOWNLOAD_SKIP_STATICS"] = "1"
-        else:
-            env.pop("DOWNLOAD_SKIP_STATICS", None)
+        # Historical manifests may still carry source_cap_minutes / skip_statics
+        # (they fed the removed link-download path); ignore them on purpose.
+        env.pop("SOURCE_CAP_MINUTES", None)
+        env.pop("DOWNLOAD_SKIP_STATICS", None)
 
         m["attempts"] = attempts
         try:
@@ -1852,18 +1822,6 @@ _proxy_month = {"month": None, "bytes": 0, "alerted": False}
 PROXY_ALERT_GB = 100
 
 
-def _job_source_url(job) -> Optional[str]:
-    """The ``-u`` argument of the job's main.py command, if it was a URL job."""
-    cmd = list((job or {}).get('cmd') or [])
-    # The command is ``python -u main.py -u <url>``: skip past the script
-    # name first or the interpreter's own ``-u`` flag is what gets matched.
-    start = next((i + 1 for i, a in enumerate(cmd) if str(a).endswith('main.py')), 0)
-    for i in range(start, len(cmd) - 1):
-        if cmd[i] in ('-u', '--url'):
-            return cmd[i + 1]
-    return None
-
-
 async def _track_proxy_usage(job_id):
     job = jobs.get(job_id) or {}
     # Durable trail + Telegram page whenever the per-GB proxy carried bytes
@@ -1871,7 +1829,7 @@ async def _track_proxy_usage(job_id):
     if BILLING_ENABLED and job.get('proxy_route'):
         try:
             from cloud import proxy_ledger as _pl
-            await _pl.record_download(job_id, job.get('proxy_route'), _job_source_url(job))
+            await _pl.record_download(job_id, job.get('proxy_route'), None)
         except Exception as e:
             print(f"⚠️ proxy ledger failed for {job_id}: {e}")
     nbytes = job.get('proxy_bytes') or 0
@@ -2233,7 +2191,7 @@ async def _track_job_outcome(job, ok, err):
             job_index=job_index,
             clips=clips if ok else None,
             plan=job.get('user_plan'),
-            source="url" if _job_source_url(job) else "upload",
+            source="upload",
             reason=(_alerts._classify_failure(err) if not ok and err else None),
         )
     except Exception as e:
@@ -2473,9 +2431,12 @@ async def lifespan(app: FastAPI):
         # re-points their clips at the clean twins in R2 and hands us each
         # one so the working copy (and an open dashboard) follows.
         cloud.videos.register_local_unmark(_unmark_local_job)
-        # Autopilot: watch connected YouTube channels for new videos. Paused
-        # while this instance drains so only the new container submits jobs.
-        cloud.autopilot.start(app, is_active=lambda: not _draining)
+        # Autopilot watched connected YouTube channels and submitted them as
+        # link-download jobs. Link download is removed, so it must not start:
+        # every claim would just 403 as url_ingest_disabled. The module and its
+        # API stay for when an ingest path exists again.
+        print("ℹ️  Autopilot disabled: link (YouTube/URL) download was removed "
+              "from this build.")
         # Welcome / first-clip / win-back emails (cloud/lifecycle.py).
         cloud.lifecycle.start(is_active=lambda: not _draining)
         # Nag on Telegram while the residential proxy is down/out of credits —
@@ -2498,8 +2459,6 @@ app.include_router(_mcp_server.router)
 
 # Free public tools behind the /tools SEO pages: YouTube transcript (existing
 # captions only, never the GPU) and the title/description/tag generator.
-import free_tools as _free_tools
-app.include_router(_free_tools.router)
 
 # Enable CORS for frontend. Cloud mode locks this down to the configured origins;
 # self-host keeps the permissive wildcard it has always used.
@@ -2544,9 +2503,6 @@ def _safe_under(base_dir: str, user_rel_path: str) -> Optional[str]:
     if target == base or target.startswith(base + os.sep):
         return target
     return None
-
-class ProcessRequest(BaseModel):
-    url: str
 
 # Masks user:password credentials embedded in any URL (e.g. the residential
 # proxy URL that yt-dlp echoes in its verbose debug output) before the line is
@@ -2932,7 +2888,6 @@ async def put_settings(s: SettingsIn):
 @app.get("/api/config")
 async def get_config():
     return {
-        "youtubeUrlEnabled": not DISABLE_YOUTUBE_URL,
         "billingEnabled": BILLING_ENABLED,
         "googleAuthEnabled": bool(BILLING_ENABLED and cloud.settings.google_auth_enabled),
         "jobRetentionSeconds": JOB_RETENTION_SECONDS,
@@ -2940,66 +2895,6 @@ async def get_config():
         # because the moment picker runs on an OpenAI-compatible server.
         "localLlm": None if BILLING_ENABLED else llm_backend.describe(),
     }
-
-
-async def _probe_youtube_quality(url: str) -> dict:
-    """Run quality_probe.py in a worker thread; {} on any failure (fail-open)."""
-    def _run():
-        try:
-            proc = subprocess.run(
-                [sys.executable, QUALITY_PROBE_SCRIPT, "--url", url],
-                capture_output=True, timeout=75, env=child_env(),
-            )
-            return json.loads(proc.stdout.decode(errors="replace").strip() or "{}")
-        except Exception as e:
-            print(f"⚠️ Quality probe failed ({e}); starting job without gate.")
-            return {}
-
-    loop = asyncio.get_event_loop()
-    return await loop.run_in_executor(None, _run)
-
-
-async def _validate_source_url(url: str):
-    """400 unless ``url`` is safe to hand to yt-dlp: http(s) on a globally
-    routable host (security_utils) and, on YouTube, one video rather than a
-    search / playlist / channel page (yt_clients). The download and the
-    metering probe check the same things again; this is the one in front of
-    the quality probe, which used to have none."""
-    from security_utils import assert_public_url, UnsafeURLError
-    from yt_clients import youtube_non_video_reason
-    try:
-        await asyncio.get_event_loop().run_in_executor(None, assert_public_url, url)
-    except UnsafeURLError as e:
-        raise HTTPException(status_code=400, detail=f"This URL can't be processed: {e}")
-    reason = youtube_non_video_reason(url)
-    if reason:
-        raise HTTPException(status_code=400, detail=(
-            f"This link is {reason}. Paste the link of one video "
-            "(youtube.com/watch?v=... or youtu.be/...)."))
-
-
-async def _quality_gate(url: str, force_low: bool):
-    """Run the pre-flight probe: raises 400 for a too-short source, returns
-    the needs_confirmation response for a low-resolution one, else None."""
-    probe = await _probe_youtube_quality(url)
-    # Hard reject, no confirm-and-retry: a too-short source fails the same
-    # way on every retry, so letting the user force it just burns the job.
-    source_duration = int(probe.get("duration") or 0)
-    if MIN_SOURCE_SECONDS > 0 and 0 < source_duration < MIN_SOURCE_SECONDS:
-        _reject_short_source(source_duration)
-    max_height = int(probe.get("max_height") or 0)
-    if not force_low and QUALITY_GATE_MIN_HEIGHT > 0 \
-            and 0 < max_height < QUALITY_GATE_MIN_HEIGHT:
-        print(f"⚠️ Quality gate: only {max_height}p available for {url} — asking user first.")
-        return JSONResponse({
-            "needs_confirmation": True,
-            "quality_check": {
-                "max_height": max_height,
-                "min_height": QUALITY_GATE_MIN_HEIGHT,
-                "cookies_invalid": bool(probe.get("cookies_invalid")),
-            },
-        })
-    return None
 
 
 async def _drop_unstarted_job(reservation_id, job_output_dir):
@@ -3217,7 +3112,6 @@ async def process_endpoint(
     acknowledged: Optional[str] = Form(None),
     output_format: Optional[str] = Form(None),
     layouts: Optional[str] = Form(None),
-    force_low_quality: Optional[str] = Form(None),
     webhook_url: Optional[str] = Form(None),
     webhook_secret: Optional[str] = Form(None),
     target_clips: Optional[str] = Form(None),
@@ -3250,7 +3144,6 @@ async def process_endpoint(
     # May be lowered by the paid-proxy budget check in the metering block
     # below; self-host never runs that block, so it must default here.
     paid_allowed = True
-    force_low = str(force_low_quality).lower() in ("1", "true", "yes")
 
     # Handle JSON body manually for URL payload
     content_type = request.headers.get("content-type", "")
@@ -3258,7 +3151,6 @@ async def process_endpoint(
         body = await request.json()
         url = body.get("url")
         ack_flag = bool(body.get("acknowledged"))
-        force_low = bool(body.get("force_low_quality"))
         output_format = body.get("output_format")
         layouts = body.get("layouts")
         webhook_url = body.get("webhook_url")
@@ -3301,9 +3193,17 @@ async def process_endpoint(
     if upload_id and not url and not file and not thumb_session:
         upload_slot = _take_pending_upload(upload_id, await _owner_id(request))
 
-    if not url and not file and not thumb_session and not upload_slot and not local_path:
+    if url:
+        # The link (YouTube/URL) download feature is gone: this product only
+        # processes local sources the user already owns. 403 (not 400) so the
+        # Autopilot outcome map records its existing "url_ingest_disabled"
+        # reason instead of a generic "unavailable".
+        raise HTTPException(status_code=403, detail=(
+            "已移除链接（YouTube/URL）下载功能：请上传本地视频文件，"
+            "或用桌面端选择本地文件。"))
+    if not file and not thumb_session and not upload_slot and not local_path:
         raise HTTPException(status_code=400,
-                            detail="Must provide URL, File, upload_id or local_path")
+                            detail="Must provide File, upload_id or local_path")
 
     # Completion callback: reject unsafe targets NOW (clear 400) — delivery
     # re-validates anyway, but failing at submit is the debuggable behavior.
@@ -3318,15 +3218,6 @@ async def process_endpoint(
     if not ack_flag:
         raise HTTPException(status_code=400, detail="You must confirm you own the content or have rights to process it.")
 
-    if url and DISABLE_YOUTUBE_URL:
-        raise HTTPException(status_code=403, detail="YouTube URL ingest is disabled on this deployment. Please upload a file you own.")
-
-    # Refuse a URL no server-side fetch may touch before anything fetches it:
-    # the quality probe below used to run yt-dlp on it unvalidated (tailnet
-    # hosts included) and ahead of the balance / rate checks.
-    if url:
-        await _validate_source_url(url)
-
     # Capture attestation context for legal record (IP + timestamp + UA)
     client_ip = request.client.host if request.client else "unknown"
     fwd = request.headers.get("x-forwarded-for")
@@ -3338,8 +3229,8 @@ async def process_endpoint(
         "ip": client_ip,
         "user_agent": user_agent,
         "timestamp": time.time(),
-        "source": ("thumbnail_session" if thumb_session else "upload_id" if upload_slot
-                   else "url" if url else "file"),
+        "source": ("thumbnail_session" if thumb_session
+                   else "upload_id" if upload_slot else "file"),
     }
 
     job_id = str(uuid.uuid4())
@@ -3441,12 +3332,7 @@ async def process_endpoint(
         print(f"[captions] job={job_id} auto-captions off")
 
     input_path = None
-    if url:
-        # Keep the downloaded source inside the job dir: the clip editor's
-        # re-render path cuts new segments from it, and it ages out with the
-        # rest of the job (retention window + OUTPUT_MAX_GB cap) either way.
-        cmd.extend(["-u", url, "--keep-original"])
-    elif local_path:
+    if local_path:
         # The desktop app handed over a file that is already on this machine:
         # link it into the job instead of uploading the bytes. Only the app
         # may do this — the backend is reachable from the user's browser.
@@ -3531,41 +3417,8 @@ async def process_endpoint(
 
     # Meter + reserve minutes for managed users (no-op for BYOK / self-host).
     user_id, priority, reservation_id, user_plan, partial = await reserve_process_minutes(
-        request, url, input_path, job_id, max_minutes=max_minutes)
+        request, input_path, job_id, max_minutes=max_minutes)
 
-    # Pre-flight quality gate: probe the offered resolution BEFORE starting, so
-    # the user can abort (refresh cookies / update yt-dlp) instead of burning
-    # 20 min on a 360p-only source. Fail-open: any probe error starts normally.
-    # The probe also runs under force_low_quality so the short-source check
-    # can't be bypassed through the quality-gate confirm. It runs AFTER the
-    # metering step (entitlement, job limit, balance, the hourly probe cap), so
-    # an account with no minutes cannot use it as a free yt-dlp runner; a
-    # rejection hands the reservation back.
-    if url and (QUALITY_GATE_MIN_HEIGHT > 0 or MIN_SOURCE_SECONDS > 0):
-        try:
-            gate = await _quality_gate(url, force_low)
-        except BaseException:
-            await _drop_unstarted_job(reservation_id, job_output_dir)
-            raise
-        if gate is not None:
-            await _drop_unstarted_job(reservation_id, job_output_dir)
-            return gate
-
-    # A metered URL job never processes more than it paid for: the duration
-    # came from the metering probe, but the download is a second request and
-    # a server can answer it with a much longer file. main.py cuts anything
-    # clearly past the reserved minutes (partial jobs already carry a cut).
-    source_cap = getattr(request.state, "reserved_minutes", None)
-    if url and source_cap and not partial:
-        env["SOURCE_CAP_MINUTES"] = str(source_cap)
-    else:
-        env.pop("SOURCE_CAP_MINUTES", None)
-        source_cap = None
-    skip_statics = bool(url) and bool(getattr(request.state, "skip_statics", False))
-    if skip_statics:
-        env["DOWNLOAD_SKIP_STATICS"] = "1"
-    else:
-        env.pop("DOWNLOAD_SKIP_STATICS", None)
     if partial:
         # main.py cuts the source down to this many minutes before anything
         # reads it, so the whole pipeline (and the editor) sees a short video.
@@ -3618,7 +3471,6 @@ async def process_endpoint(
                            watermark=jobs[job_id]['watermark'],
                            webhook_url=webhook_url, webhook_secret=webhook_secret,
                            base_url=api_base, partial=partial,
-                           source_cap_minutes=source_cap, skip_statics=skip_statics,
                            via_api_key=jobs[job_id]['via_api_key'])
 
     _enqueue_job(job_id, priority)
@@ -6311,8 +6163,11 @@ async def thumbnail_upload(
 ):
     """Upload video and start background Whisper transcription immediately."""
     await require_managed_entitlement(request)
-    if not url and not file:
-        raise HTTPException(status_code=400, detail="Must provide URL or File")
+    if url:
+        raise HTTPException(status_code=403, detail=(
+            "已移除链接（YouTube/URL）下载功能：请上传本地视频文件。"))
+    if not file:
+        raise HTTPException(status_code=400, detail="Must provide File")
 
     session_id = str(uuid.uuid4())
     transcript_event = asyncio.Event()
@@ -6352,18 +6207,11 @@ async def thumbnail_upload(
         "context": "",
         "titles": [],
         "conversation": [],
-        "_url": url,  # Store URL for deferred download
     }
 
     async def run_background_whisper():
         try:
             vpath = video_path
-            # Download YouTube video if URL was provided
-            if not vpath and url:
-                from main import download_youtube_video
-                loop = asyncio.get_event_loop()
-                vpath, _ = await loop.run_in_executor(None, download_youtube_video, url, UPLOAD_DIR)
-                thumbnail_sessions[session_id]["video_path"] = vpath
 
             from main import transcribe_video
             loop = asyncio.get_event_loop()
@@ -6436,27 +6284,26 @@ async def thumbnail_analyze(
         if session.get("transcript_ready"):
             pre_transcript = session["transcript"]
     else:
-        # No pre-existing session — need file or URL
-        if not url and not file:
-            raise HTTPException(status_code=400, detail="Must provide URL, File, or session_id")
+        # No pre-existing session — need a local file
+        if url:
+            raise HTTPException(status_code=403, detail=(
+                "已移除链接（YouTube/URL）下载功能：请上传本地视频文件。"))
+        if not file:
+            raise HTTPException(status_code=400, detail="Must provide File or session_id")
 
         session_id = str(uuid.uuid4())
 
-        if url:
-            from main import download_youtube_video
-            video_path, _ = download_youtube_video(url, UPLOAD_DIR)
-        else:
-            safe_name = os.path.basename(file.filename or "upload") or "upload"
-            video_path = os.path.join(UPLOAD_DIR, f"thumb_{session_id}_{safe_name}")
-            size = 0
-            limit_bytes = MAX_FILE_SIZE_MB * 1024 * 1024
-            with open(video_path, "wb") as buffer:
-                while chunk := await file.read(1024 * 1024):
-                    size += len(chunk)
-                    if size > limit_bytes:
-                        os.remove(video_path)
-                        raise HTTPException(status_code=413, detail=f"File too large. Max size {MAX_FILE_SIZE_MB}MB")
-                    buffer.write(chunk)
+        safe_name = os.path.basename(file.filename or "upload") or "upload"
+        video_path = os.path.join(UPLOAD_DIR, f"thumb_{session_id}_{safe_name}")
+        size = 0
+        limit_bytes = MAX_FILE_SIZE_MB * 1024 * 1024
+        with open(video_path, "wb") as buffer:
+            while chunk := await file.read(1024 * 1024):
+                size += len(chunk)
+                if size > limit_bytes:
+                    os.remove(video_path)
+                    raise HTTPException(status_code=413, detail=f"File too large. Max size {MAX_FILE_SIZE_MB}MB")
+                buffer.write(chunk)
 
     # Meter the managed Gemini analysis (no-op for self-host).
     analyze_minutes = _cloud_config.MANAGED_ANALYSIS_MINUTES if BILLING_ENABLED else 0

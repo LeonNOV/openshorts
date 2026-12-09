@@ -50,12 +50,13 @@ def test_create_upload_is_an_mcp_tool():
     pv = next(t for t in __import__("mcp_server").TOOLS if t["name"] == "process_video")
     assert "upload_id" in pv["inputSchema"]["properties"]
     assert "captions" in pv["inputSchema"]["properties"]
-    assert "source_url" not in pv["inputSchema"]["required"]
+    assert "source_url" not in pv["inputSchema"].get("properties", {})
 
 
-def test_process_video_needs_a_source():
+def test_process_video_needs_an_upload():
     payload = _tool_payload(_mcp("process_video", {"confirm_rights": True}))
-    assert "source_url" in payload["error"] and "upload_id" in payload["error"]
+    assert "upload_id" in payload["error"]
+    assert "Link download is not supported" in payload["error"]
 
 
 def test_put_then_process_with_upload_id_and_captions_off(dirs, monkeypatch):
@@ -128,21 +129,6 @@ def test_delete_upload(dirs):
             return await c.delete(f"/api/uploads/{slot['upload_id']}")
     assert asyncio.run(_del()).status_code == 200
     assert slot["upload_id"] not in app_module.pending_uploads
-
-
-def test_tmpfiles_link_is_refreshed_through_the_page():
-    import file_hosts
-    stale = "https://tmpfiles.org/dl/1787841143.abc/wAwNGnPW0lXW/video.mp4"
-    fresh = "https://tmpfiles.org/dl/1787841582.def/wAwNGnPW0lXW/video.mp4"
-    seen = {}
-    def fetch(url):
-        seen["page"] = url
-        return f'<a href="{fresh}">Download</a>'
-    assert file_hosts.resolve_tmpfiles(stale, fetch=fetch) == fresh
-    assert seen["page"] == "https://tmpfiles.org/wAwNGnPW0lXW/video.mp4"
-    assert file_hosts.resolve_tmpfiles("https://tmpfiles.org/wAwNGnPW0lXW/video.mp4", fetch=fetch) == fresh
-    assert file_hosts.resolve_tmpfiles(stale, fetch=lambda u: "<html>no link</html>") == stale
-    assert not file_hosts.is_tmpfiles("https://youtube.com/watch?v=x")
 
 
 def test_auto_hook_reaches_the_job_env(dirs, monkeypatch):

@@ -1,10 +1,11 @@
 """SSRF guard: nothing but globally routable addresses may be fetched.
 
 The old check listed ranges (is_private, is_loopback, ...) and missed
-100.64.0.0/10, the carrier-grade NAT block Tailscale assigns: a job URL
+100.64.0.0/10, the carrier-grade NAT block Tailscale assigns: a URL
 pointing at another server's tailnet address (SSH, the Coolify API) went
-straight through. The quality probe also ran yt-dlp on the URL with no check
-at all, before the balance and rate checks.
+straight through. Link download is removed now, so /api/process refuses
+every source URL at submit; this guard still protects webhook/callback
+targets and anything else that fetches a caller-supplied address.
 """
 import json
 import socket
@@ -74,55 +75,3 @@ def test_public_hostname_passes(monkeypatch):
     monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
     url = "https://www.youtube.com/watch?v=abc"
     assert assert_public_url(url) == url
-
-
-# --------------------------------------------------------------------------- #
-# quality_probe.py: same gates, noplaylist, no disabled TLS checks
-# --------------------------------------------------------------------------- #
-class _FakeYDL:
-    seen = []
-
-    def __init__(self, opts):
-        self.opts = opts
-        _FakeYDL.seen.append(opts)
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *a):
-        return False
-
-    def extract_info(self, url, download=False):
-        return {"formats": [{"height": 1080, "vcodec": "avc1"}], "duration": 600}
-
-
-def _run_probe(monkeypatch, capsys, url):
-    import quality_probe
-    _FakeYDL.seen = []
-    monkeypatch.setitem(sys.modules, "yt_dlp", types.SimpleNamespace(YoutubeDL=_FakeYDL))
-    monkeypatch.setattr(sys, "argv", ["quality_probe.py", "--url", url])
-    assert quality_probe.main() == 0
-    return json.loads(capsys.readouterr().out.strip())
-
-
-def test_probe_refuses_tailnet_url_without_running_ytdlp(monkeypatch, capsys):
-    out = _run_probe(monkeypatch, capsys, "http://100.101.1.2:22/")
-    assert out["max_height"] == 0 and out["duration"] == 0
-    assert _FakeYDL.seen == []
-
-
-def test_probe_refuses_non_video_youtube_page(monkeypatch, capsys):
-    monkeypatch.setattr(security_utils, "assert_public_url", lambda u: u)
-    out = _run_probe(monkeypatch, capsys, "https://www.youtube.com/results?search_query=x")
-    assert out["max_height"] == 0
-    assert _FakeYDL.seen == []
-
-
-def test_probe_runs_single_video_with_noplaylist(monkeypatch, capsys):
-    monkeypatch.setattr(security_utils, "assert_public_url", lambda u: u)
-    out = _run_probe(monkeypatch, capsys, "https://www.youtube.com/watch?v=abc&list=PL1")
-    assert out["max_height"] == 1080 and out["duration"] == 600
-    assert _FakeYDL.seen
-    for opts in _FakeYDL.seen:
-        assert opts["noplaylist"] is True
-        assert not opts.get("nocheckcertificate")

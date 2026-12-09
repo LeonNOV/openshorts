@@ -78,7 +78,7 @@ class TestToolsThroughRealEndpoints:
 
     def test_process_video_requires_rights_confirmation(self):
         resp = _call("process_video",
-                     {"source_url": "https://example.com/v.mp4", "confirm_rights": False})
+                     {"upload_id": "up-1", "confirm_rights": False})
         result = resp.json()["result"]
         assert result["isError"] is True
         assert "confirm_rights" in result["structuredContent"]["error"]
@@ -140,10 +140,10 @@ class TestWebhookSigning:
         async def _run():
             transport = httpx.ASGITransport(app=app)
             async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
-                return await client.post("/api/process", json={
-                    "url": "https://example.com/v.mp4", "acknowledged": True,
-                    "webhook_url": "http://169.254.169.254/latest/meta-data/",
-                })
+                return await client.post("/api/process",
+                    files={"file": ("src.mp4", b"fake-bytes", "video/mp4")},
+                    data={"acknowledged": "true",
+                          "webhook_url": "http://169.254.169.254/latest/meta-data/"})
         resp = asyncio.run(_run())
         assert resp.status_code == 400
         assert "webhook_url" in resp.json()["detail"]

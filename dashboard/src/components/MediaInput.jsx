@@ -1,12 +1,6 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { Link2, Upload, FileVideo, X, Info, Loader2, ChevronDown } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { Upload, FileVideo, X, Loader2, ChevronDown } from 'lucide-react';
 import { track } from '../lib/analytics';
-import { getApiUrl } from '../config';
-
-const SUPPORTED_PLATFORMS = [
-    'YouTube', 'Vimeo', 'TikTok', 'X / Twitter', 'Twitch',
-    'Facebook', 'Instagram', 'Dailymotion', 'Reddit', 'Streamable',
-];
 
 // Mirrors the server's MIN_SOURCE_SECONDS: shorter sources are rejected with a
 // 400 after the whole file was uploaded. Checking the duration in the browser
@@ -30,16 +24,11 @@ const readVideoDuration = (file) => new Promise((resolve) => {
 });
 
 export default function MediaInput({ onProcess, isProcessing }) {
-    const [youtubeUrlEnabled, setYoutubeUrlEnabled] = useState(true);
-    // File upload is the primary path; the link is secondary.
-    const [mode, setMode] = useState('file'); // 'file' | 'url'
-    const [url, setUrl] = useState('');
     const [file, setFile] = useState(null);
     const [fileSeconds, setFileSeconds] = useState(null);
     const fileTooShort = fileSeconds != null && fileSeconds < MIN_SOURCE_SECONDS;
     const [acknowledged, setAcknowledged] = useState(false);
     const [outputFormat, setOutputFormat] = useState('vertical'); // vertical | horizontal | square
-    const [showInfo, setShowInfo] = useState(false);
     // Advanced generation controls — empty string means "let the AI decide",
     // which keeps the default pipeline behavior untouched.
     const [showAdvanced, setShowAdvanced] = useState(false);
@@ -61,18 +50,6 @@ export default function MediaInput({ onProcess, isProcessing }) {
     const [layout, setLayout] = useState(() => {
         try { return localStorage.getItem('os_layout') || 'auto'; } catch { return 'auto'; }
     });
-    const infoRef = useRef(null);
-
-    // Close the compatibility popover on any outside click.
-    useEffect(() => {
-        if (!showInfo) return;
-        const onClick = (e) => {
-            if (infoRef.current && !infoRef.current.contains(e.target)) setShowInfo(false);
-        };
-        document.addEventListener('mousedown', onClick);
-        return () => document.removeEventListener('mousedown', onClick);
-    }, [showInfo]);
-
     useEffect(() => {
         let cancelled = false;
         setFileSeconds(null);
@@ -86,33 +63,6 @@ export default function MediaInput({ onProcess, isProcessing }) {
         });
         return () => { cancelled = true; };
     }, [file]);
-
-    useEffect(() => {
-        fetch(getApiUrl('/api/config'))
-            .then((r) => r.ok ? r.json() : null)
-            .then((cfg) => {
-                if (cfg && cfg.youtubeUrlEnabled === false) {
-                    setYoutubeUrlEnabled(false);
-                    setMode('file');
-                }
-            })
-            .catch(() => {});
-    }, []);
-
-    // A link pasted in the landing hero: preload it here so the user picks up
-    // where they left off. Not auto-submitted — the rights attestation below
-    // has to be ticked by the user.
-    useEffect(() => {
-        let pending = null;
-        try {
-            pending = localStorage.getItem('os_pending_url');
-            if (pending) localStorage.removeItem('os_pending_url');
-        } catch { /* ignore */ }
-        if (pending) {
-            setMode('url');
-            setUrl(pending);
-        }
-    }, []);
 
     const handleSubmit = (e) => {
         e.preventDefault();
@@ -130,9 +80,7 @@ export default function MediaInput({ onProcess, isProcessing }) {
             localStorage.setItem('os_auto_hook_style_v2', autoHookStyle);
             localStorage.setItem('os_layout', layout);
         } catch { /* ignore */ }
-        if (mode === 'url' && url) {
-            onProcess({ type: 'url', payload: url, acknowledged: true, outputFormat, ...advanced });
-        } else if (mode === 'file' && file && !fileTooShort) {
+        if (file && !fileTooShort) {
             onProcess({ type: 'file', payload: file, acknowledged: true, outputFormat, ...advanced });
         }
     };
@@ -141,77 +89,20 @@ export default function MediaInput({ onProcess, isProcessing }) {
         e.preventDefault();
         if (e.dataTransfer.files && e.dataTransfer.files[0]) {
             setFile(e.dataTransfer.files[0]);
-            setMode('file');
         }
     };
 
     return (
         <div className="card p-4 sm:p-6 animate-fade">
             <div className="flex gap-4 sm:gap-6 mb-6 border-b border-rule" data-tutorial="source-tabs">
-                <button
-                    onClick={() => setMode('file')}
-                    className={`flex items-center gap-2 pb-3 px-1 -mb-px border-b-2 text-sm lowercase whitespace-nowrap transition-colors ${mode === 'file'
-                        ? 'text-ink border-brass'
-                        : 'text-muted border-transparent hover:text-ink2'
-                        }`}
-                >
-                    <Upload size={16} className={`hidden sm:block ${mode === 'file' ? 'text-brass' : ''}`} />
+                <div className="flex items-center gap-2 pb-3 px-1 -mb-px border-b-2 text-sm lowercase whitespace-nowrap text-ink border-brass">
+                    <Upload size={16} className="hidden sm:block text-brass" />
                     Upload File
-                </button>
-                {youtubeUrlEnabled && (
-                    <button
-                        onClick={() => setMode('url')}
-                        className={`flex items-center gap-2 pb-3 px-1 -mb-px border-b-2 text-sm lowercase whitespace-nowrap transition-colors ${mode === 'url'
-                            ? 'text-ink border-brass'
-                            : 'text-muted border-transparent hover:text-ink2'
-                            }`}
-                    >
-                        <Link2 size={16} className={`hidden sm:block ${mode === 'url' ? 'text-brass' : ''}`} />
-                        Video URL
-                    </button>
-                )}
+                </div>
             </div>
 
             <form onSubmit={handleSubmit}>
-                {mode === 'url' ? (
-                    <div className="space-y-4" data-tutorial="drop-zone">
-                        <div className="relative">
-                            <input
-                                type="url"
-                                value={url}
-                                onChange={(e) => setUrl(e.target.value)}
-                                placeholder="https://... paste a video link"
-                                className="input-field pr-11"
-                                required
-                            />
-                            <div className="absolute inset-y-0 right-2 flex items-center" ref={infoRef}>
-                                <button
-                                    type="button"
-                                    onClick={() => setShowInfo((v) => !v)}
-                                    aria-label="Supported platforms"
-                                    className="p-1.5 text-muted hover:text-brass transition-colors"
-                                >
-                                    <Info size={16} />
-                                </button>
-                                {showInfo && (
-                                    <div className="absolute right-0 top-full mt-2 w-64 z-20 card p-4 text-left animate-fade">
-                                        <p className="eyebrow mb-2">Paste a link from</p>
-                                        <div className="flex flex-wrap gap-1.5">
-                                            {SUPPORTED_PLATFORMS.map((p) => (
-                                                <span key={p} className="text-xs px-2 py-0.5 rounded-full bg-paper3 text-ink2">
-                                                    {p}
-                                                </span>
-                                            ))}
-                                        </div>
-                                        <p className="text-xs text-muted mt-2.5 leading-relaxed">
-                                            …and 1,000+ more sites. If a link has a public video, we can usually fetch it.
-                                        </p>
-                                    </div>
-                                )}
-                            </div>
-                        </div>
-                    </div>
-                ) : (
+                {(
                     <div
                         data-tutorial="drop-zone"
                         className={`border-2 border-dashed rounded-card p-6 sm:p-8 text-center transition-colors ${file ? 'border-brass' : 'border-rule2 hover:border-brass'
@@ -406,7 +297,7 @@ export default function MediaInput({ onProcess, isProcessing }) {
                 <button
                     type="submit"
                     data-tutorial="generate"
-                    disabled={isProcessing || !acknowledged || (mode === 'url' && !url) || (mode === 'file' && (!file || fileTooShort))}
+                    disabled={isProcessing || !acknowledged || !file || fileTooShort}
                     className="w-full btn-primary mt-4"
                 >
                     {isProcessing ? (

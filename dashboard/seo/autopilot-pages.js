@@ -74,8 +74,7 @@ const autoClip = () => ({
 <li><strong>Reframe to 9:16.</strong> Face tracking keeps the speaker in the frame; screen recordings and two-person shots get their own layouts.</li>
 <li><strong>Subtitle and title.</strong> Captions are burned in from the transcript and each clip gets a hook and a title.</li>
 </ol>
-<p>That pipeline is the same whether you paste a link by hand or Autopilot starts
-it. The details are on <a href="/how-openshorts-works">how OpenShorts works</a>.
+<p>The details are on <a href="/how-openshorts-works">how OpenShorts works</a>.
 Across all accounts, OpenShorts Cloud ran ${USAGE.jobs} clipping jobs on
 ${USAGE.minutes} minutes of source video between ${USAGE.window}; the median
 source video was ${USAGE.median} minutes long.</p>
@@ -195,8 +194,7 @@ const youtubeAutomation = () => ({
 <ul>
 <li><strong>Cutting Shorts from each long video.</strong> Finding the moments, reframing to 9:16, adding subtitles. This is the slowest part to do by hand and the easiest to automate well.</li>
 <li><strong>Posting them on a schedule</strong> to YouTube Shorts, TikTok and Instagram, one a day instead of all at once.</li>
-<li><strong>The first draft of titles, descriptions and tags.</strong> You still edit them; the free <a href="/youtube-tag-generator">tag, title and description generator</a> writes the draft.</li>
-<li><strong>Transcripts</strong> for show notes and blog posts, from the <a href="/youtube-transcript-generator">transcript generator</a>.</li>
+<li><strong>The first draft of titles, descriptions and tags.</strong> You still edit them before anything goes live.</li>
 </ul>
 <p>What should stay yours: the long video itself, and the decision to publish.
 YouTube's monetisation policy was changed on 15 July 2025 to name "inauthentic
@@ -246,7 +244,7 @@ the workflow.</p>
 
 <h2>Route 3: the API and MCP, for your own code and for agents</h2>
 <p>Everything the app does is one HTTP call away. <code>POST /api/process</code>
-takes a video URL and a <code>webhook_url</code>, and OpenShorts calls you back
+takes an uploaded video and a <code>webhook_url</code>, and OpenShorts calls you back
 once with the finished clips; the details and a working example are on
 <a href="/automate-shorts-api">automate shorts with the API</a>. The same
 pipeline is exposed as an MCP server, so Claude, ChatGPT, Cursor or n8n's agent

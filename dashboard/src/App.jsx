@@ -331,8 +331,6 @@ function App() {
   // within a clip's subtitle modal via "apply to all").
   const [bulkSub, setBulkSub] = useState({ running: false, current: 0, total: 0, errors: 0 });
   const [downloadingAll, setDownloadingAll] = useState(false);
-  // Pre-flight quality gate: { info: {max_height, min_height, cookies_invalid}, data }
-  const [qualityGate, setQualityGate] = useState(null);
   const [logs, setLogs] = useState([]);
   // When each server log line arrived (epoch s, parallel to logs), from /api/status.
   const [logTimes, setLogTimes] = useState([]);
@@ -684,12 +682,11 @@ function App() {
       return;
     }
     try {
-      // URL (YouTube) media serializes as-is. Uploaded 'file' media is a blob
-      // that can't be persisted, so point the recovered preview at the source
-      // served by the backend instead of dropping it.
+      // Uploaded 'file' media is a blob that can't be persisted, so point the
+      // recovered preview at the source served by the backend instead of
+      // dropping it.
       let persistMedia = null;
-      if (processingMedia?.type === 'url') persistMedia = processingMedia;
-      else if (processingMedia && jobId) persistMedia = { type: 'server', payload: `/api/source/${jobId}` };
+      if (processingMedia && jobId) persistMedia = { type: 'server', payload: `/api/source/${jobId}` };
       const sessionData = {
         jobId,
         status,
@@ -1084,7 +1081,7 @@ function App() {
     }
   };
 
-  const handleProcess = async (data, forceLowQuality = false) => {
+  const handleProcess = async (data) => {
     // Hosted: must be signed in AND on an active plan/trial. Self-host: BYOK keys.
     if (billingEnabled) {
       // The billing gate below is unchanged: signed in, then entitled, then the
@@ -1108,7 +1105,6 @@ function App() {
     // Studio handovers have no local media object; the preview switches to the
     // backend-served source once the job id is known.
     setProcessingMedia(data.type === 'thumbnail_session' ? null : data);
-    setQualityGate(null);
     setProjectState(null);
     setNoSource(false);
     setPartialJob(null);
@@ -1148,16 +1144,7 @@ function App() {
         max_minutes: data.maxMinutes || null,
       };
 
-      if (data.type === 'url') {
-        headers['Content-Type'] = 'application/json';
-        body = JSON.stringify({
-          url: data.payload,
-          acknowledged: !!data.acknowledged,
-          output_format: data.outputFormat || 'auto',
-          force_low_quality: forceLowQuality,
-          ...Object.fromEntries(Object.entries(advanced).filter(([, v]) => v != null)),
-        });
-      } else if (data.type === 'thumbnail_session') {
+      if (data.type === 'thumbnail_session') {
         // Handover from Thumbnail Studio (issue #68): the video and transcript
         // already live server-side, keyed by the Studio session.
         headers['Content-Type'] = 'application/json';
@@ -1195,14 +1182,6 @@ function App() {
       if (!res.ok) throw new Error(await res.text());
       const resData = await res.json();
 
-      // Quality gate: the source is below the min resolution — ask before burning
-      // 20 min on it. On confirm we resend with force_low_quality.
-      if (resData.needs_confirmation) {
-        setStatus('idle');
-        setQualityGate({ info: resData.quality_check, data });
-        return;
-      }
-
       setJobId(resData.job_id);
       setPartialJob(resData.partial || null);
       setFirstVideoJob(!!resData.first_video);
@@ -1238,7 +1217,7 @@ function App() {
               ? () => {
                   track('PartialClipChosen', { props: { required: e.minutesRequired, partial } });
                   setShowTopUp(false);
-                  handleProcess({ ...data, maxMinutes: partial }, forceLowQuality);
+                  handleProcess({ ...data, maxMinutes: partial });
                 }
               : null,
           });
@@ -2623,32 +2602,6 @@ function App() {
         uploadUserId={uploadUserId}
         isManaged={isManaged}
       />
-
-      {/* Pre-flight quality gate */}
-      {qualityGate && (
-        <Modal isOpen={true} onClose={() => setQualityGate(null)} size="md" eyebrow="HEADS UP" title="low source quality">
-          <div className="space-y-4">
-            <p className="text-sm text-ink2">
-              YouTube only offers <span className="text-brass font-semibold">{qualityGate.info.max_height}p</span> for this video
-              (below the {qualityGate.info.min_height}p we recommend). Processing anyway will produce lower-quality clips.
-            </p>
-            {qualityGate.info.cookies_invalid && (
-              <p className="text-xs text-muted">
-                Your YouTube cookies look expired — refreshing them (export again from an incognito window) often unlocks HD.
-              </p>
-            )}
-            <div className="flex gap-2 justify-end pt-2">
-              <button onClick={() => setQualityGate(null)} className="btn-ghost">cancel</button>
-              <button
-                onClick={() => { const d = qualityGate.data; setQualityGate(null); handleProcess(d, true); }}
-                className="btn-primary"
-              >
-                process anyway
-              </button>
-            </div>
-          </div>
-        </Modal>
-      )}
 
 
       {editingClip !== null && results?.clips?.[editingClip] && (

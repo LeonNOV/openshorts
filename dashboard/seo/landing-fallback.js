@@ -85,7 +85,7 @@ const FAQ = [
   ],
   [
     'Can I automate OpenShorts from Claude, ChatGPT or n8n?',
-    'Yes. OpenShorts has a native MCP server at mcp.openshorts.app/mcp plus a REST API with per-user keys and completion webhooks, so an agent can submit a video URL, wait for processing, list the clips and publish them. The hosted endpoint is always on, with the API key created in your account page; the self-hosted edition serves the same /mcp endpoint while your machine is running. A zero-dependency CLI is on PyPI as openshorts. Full guide at /mcp.',
+    'Yes. OpenShorts has a native MCP server at mcp.openshorts.app/mcp plus a REST API with per-user keys and completion webhooks, so an agent can upload a video, wait for processing, list the clips and publish them. The hosted endpoint is always on, with the API key created in your account page; the self-hosted edition serves the same /mcp endpoint while your machine is running. A zero-dependency CLI is on PyPI as openshorts. Full guide at /mcp.',
   ],
   [
     'What are the system requirements to self-host?',
@@ -142,8 +142,6 @@ export const LANDING_FALLBACK = `<div id="seo-content" style="background:oklch(1
     <a style="${S.a}" href="/alternatives/submagic">Submagic alternative</a> &middot;
     <a style="${S.a}" href="/free-ai-clip-generator">Free AI clip generator</a> &middot;
     <a style="${S.a}" href="/tools">Free tools</a> &middot;
-    <a style="${S.a}" href="/youtube-transcript-generator">YouTube transcript generator</a> &middot;
-    <a style="${S.a}" href="/youtube-tag-generator">YouTube tag generator</a> &middot;
     <a style="${S.a}" href="/video-aspect-ratio-converter">Video to 9:16 converter</a> &middot;
     <a style="${S.a}" href="/auto-clip">Auto clip</a> &middot;
     <a style="${S.a}" href="/youtube-automation">YouTube automation</a> &middot;

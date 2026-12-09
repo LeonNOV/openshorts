@@ -299,8 +299,8 @@ browser with no install and no credit card; the clips carry a small watermark. A
 yourself</strong>, the same code from GitHub has no watermark and no monthly cap.
 Either way the clipping AI is the same: Gemini picks the moments, face tracking
 reframes them and the subtitles come from a word-level transcript. If you only
-need one piece of that, the <a href="/tools">free tools</a> cover transcripts
-and a 9:16 converter with no account at all.</p>
+need one piece of that, the <a href="/tools">free tools</a> include a 9:16
+converter that runs with no account at all.</p>
 
 <h2>Is a free clip generator good enough for real posting?</h2>
 <p>It depends on what you are comparing against. The moment detection uses the
@@ -931,7 +931,7 @@ const automateShorts = () => ({
   published: '2026-08-04',
   updated: '2026-08-04',
   tldr: [
-    'The whole automation loop is two HTTP messages. You POST a video URL with an API key and a webhook address; when processing ends, OpenShorts sends exactly one signed webhook carrying clip titles and durable download links. No polling loop, no timeout guessing.',
+    'The whole automation loop is two HTTP messages. You upload a video with an API key and a webhook address; when processing ends, OpenShorts sends exactly one signed webhook carrying clip titles and durable download links. No polling loop, no timeout guessing.',
     'API calls draw from the same minute balance as the dashboard, with no separate meter and no per-call pricing. On the self-hosted edition there is no meter at all, which is what makes an always-on pipeline affordable.',
     'For agent-driven automation (Claude, ChatGPT, custom agents) the same account also exposes an MCP server; that protocol surface is documented on its own page.',
   ],
@@ -1055,7 +1055,7 @@ did. Two credentials, no polling loop, no TikTok or Instagram OAuth app.</p>
 <p>The JSON lives in the project repository, not behind an email form:</p>
 <ul>
 <li><a href="${SITE.repo}/blob/main/examples/n8n/openshorts-content-machine.json" rel="noopener">openshorts-content-machine.json</a> — the full four-stage machine described below.</li>
-<li><a href="${SITE.repo}/blob/main/examples/n8n/openshorts-clip-and-notify.json" rel="noopener">openshorts-clip-and-notify.json</a> — the minimal version: a form takes a video URL, a signed webhook returns the clips.</li>
+<li><a href="${SITE.repo}/blob/main/examples/n8n/openshorts-clip-and-notify.json" rel="noopener">openshorts-clip-and-notify.json</a> — the minimal version: a form uploads a video, a signed webhook returns the clips.</li>
 <li><a href="${SITE.repo}/tree/main/examples/n8n" rel="noopener">Setup notes</a> — credentials, the webhook secret, and the known limits.</li>
 </ul>
 <p>In n8n: <strong>Workflows → Import from file</strong>, then fill in your channel
@@ -1306,7 +1306,7 @@ ${faqBlock([
   },
   {
     q: 'Can Claude or ChatGPT create video clips with OpenShorts?',
-    a: 'Yes. Any MCP-capable client, including Claude and ChatGPT, can connect to mcp.openshorts.app/mcp with an API key and drive the whole flow: submit a video URL, wait for processing, list the generated clips and publish them to TikTok, Instagram or YouTube.',
+    a: 'Yes. Any MCP-capable client, including Claude and ChatGPT, can connect to mcp.openshorts.app/mcp with an API key and drive the whole flow: upload a video, wait for processing, list the generated clips and publish them to TikTok, Instagram or YouTube.',
   },
   {
     q: 'Is there an API for OpenShorts?',
@@ -1334,7 +1334,7 @@ ${sources([
     },
     {
       q: 'Can Claude or ChatGPT create video clips with OpenShorts?',
-      a: 'Yes. Any MCP-capable client can connect with an API key and drive the whole flow from video URL to published clip.',
+      a: 'Yes. Any MCP-capable client can connect with an API key and drive the whole flow from upload to published clip.',
     },
     {
       q: 'Do API calls cost extra?',
@@ -2039,8 +2039,7 @@ ${esc(c.entryPrice)}, add SRT.</p>
 <p>${esc(c.gotcha)}</p>
 
 <div class="note"><span class="label">Only need the text?</span><p>If the video is on YouTube and already has captions,
-the free <a href="/youtube-transcript-generator">YouTube transcript generator</a> gives you the transcript
-as TXT or SRT in seconds, with no account and no upload.</p></div>
+OpenShorts reads them during processing — no separate transcript download is needed.</p></div>
 
 <h2>Doing the same thing with OpenShorts</h2>
 <p>OpenShorts transcribes with faster-whisper and keeps a timestamp for every
@@ -2658,9 +2657,7 @@ export function relatedFor(page, all) {
     '/n8n-youtube-shorts-automation': 'The importable workflow: channel in, approved shorts out.',
     '/auto-clip': 'Every new upload on your channel clipped on its own, with the rules.',
     '/youtube-automation': 'Autopilot, n8n or the API: automate a real channel, not a content farm.',
-    '/tools': 'Free transcript, metadata and 9:16 tools, no sign-up.',
-    '/youtube-transcript-generator': 'Paste a link, get the transcript with timestamps, TXT or SRT.',
-    '/youtube-tag-generator': 'Tags, 10 title options or a description from a short brief.',
+    '/tools': 'Free 9:16 converter tool, no sign-up.',
     '/video-aspect-ratio-converter': '16:9 to 9:16 in your browser: blur, crop or bars.',
   }
   // A page can name its own neighbours (the tools link to each other, not

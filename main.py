@@ -17,7 +17,6 @@ import os
 import math
 import numpy as np
 from tqdm import tqdm
-import yt_dlp
 try:
     import mediapipe as mp
 except ImportError:
@@ -710,7 +709,7 @@ def truncate_bytes(text, max_bytes):
 def sanitize_filename(filename):
     """Remove invalid characters from filename and bound it for the filesystem."""
     # "canción" has two Unicode spellings: a precomposed ó (NFC) or an o plus a
-    # combining acute (NFD). yt-dlp hands over titles in either, and the name
+    # combining acute (NFD). Downloaders hand over titles in either, and the name
     # becomes the clip file, the R2 key and the URL path. Measured 24-ago-2026:
     # a key carrying the combining form is fetchable by a <video> element but a
     # fetch() of the same URL comes back 503, which broke the download button on
@@ -720,65 +719,6 @@ def sanitize_filename(filename):
     filename = re.sub(r'[<>:"/\\|?*#]', '', filename)
     filename = filename.replace(' ', '_')
     return truncate_bytes(filename, MAX_TITLE_BYTES)
-
-
-def is_youtube_url(url):
-    """True for the hosts the proxy chain exists for. Anything else (a CDN
-    mp4, tmpfiles/catbox, an R2 link) has no IP ban to dodge and downloads
-    5-10x faster from the server's own IP than through the ISP proxies."""
-    try:
-        from urllib.parse import urlparse
-        host = (urlparse(url).hostname or "").lower()
-    except Exception:
-        return True
-    return host.endswith(("youtube.com", "youtu.be", "youtube-nocookie.com", "googlevideo.com"))
-
-
-def plan_download_attempts(direct_first, statics, paid, have_hd, youtube=True,
-                           skip_statics=False):
-    """Ordered (label, capped, proxy) download plan — pure, unit-tested.
-
-    ``skip_statics`` (env ``DOWNLOAD_SKIP_STATICS=1``, set by app.py when the
-    metering probe already saw every static IP bot-checked for this video and
-    the paid proxy answer): go straight to the paid attempts. The verdict is
-    per video and the same on every IP (30-sep-2026), so the free attempts
-    would only add latency and more hits on IPs YouTube is scoring. Ignored
-    without a paid proxy: the statics are then all there is.
-
-    ``youtube=False`` (a direct file URL): the server's own IP first, then one
-    static proxy as the only fallback; the paid per-GB proxy is never used.
-
-    Cheapest bandwidth first: the server's own IP, then the flat-rate static
-    ISP proxies (uncapped 1080p, free bytes), then the per-GB paid proxy
-    (720p cost cap), and last the conservative fallback strategy through the
-    paid proxy (or a static/direct when no paid proxy is configured).
-    ``capped`` marks attempts whose bytes are billed per GB."""
-    if not youtube:
-        plan = [('direct', False, None)]
-        if statics:
-            plan.append(('static-fallback', False, statics[0]))
-        return plan
-    if skip_statics and paid:
-        statics, direct_first = [], False
-    plan = []
-    if direct_first:
-        plan.append(('HD-direct', False, None))
-    if have_hd:
-        for i, s in enumerate(statics):
-            plan.append((f'HD-static{i + 1}', False, s))
-    if statics and paid:
-        # The conservative clients (tv_embed/android) through a FREE static,
-        # before any per-GB attempt: YouTube serves a fake "Video unavailable"
-        # to the web/HD client from datacenter-ISP ranges on some videos while
-        # the fallback clients pass on the very same IPs (verified 4-sep-2026,
-        # all three statics, three countries). Costs nothing and the paid path
-        # was capped to 720p anyway, so there is no quality trade.
-        plan.append(('fallback-static', False, statics[0]))
-    if have_hd:
-        plan.append(('HD', bool(paid), paid))
-    plan.append(('fallback', bool(paid),
-                 paid if paid else (statics[0] if statics else None)))
-    return plan
 
 
 def cap_source_duration(input_video, max_minutes, safety=False):
@@ -851,355 +791,6 @@ def cap_source_duration(input_video, max_minutes, safety=False):
                   f"({' '.join(codec_args[:2])}): {str(e)[:200]}")
     raise RuntimeError(f"could not cut the source to its first {float(max_minutes):g} minutes")
 
-
-def _content_block(error_text):
-    """User-facing reason when the VIDEO (not the network) can't be fetched."""
-    t = error_text.lower()
-    if "private video" in t:
-        return ("This video is private on YouTube. Set it to Unlisted (or Public) "
-                "and try again, or upload the file instead.")
-    if "members-only" in t or "join this channel" in t:
-        return "This video is for channel members only. Upload the file instead."
-    return None
-
-
-def download_youtube_video(url, output_dir=".", on_audio=None):
-    """
-    Downloads a YouTube video using yt-dlp.
-    Returns the path to the downloaded video and the video title.
-
-    ``on_audio(path, duration)``: when given, the audio track is also fetched
-    on its own, in parallel, and handed over as soon as it lands, so the
-    caller can transcribe while the (much larger) video is still coming. It is
-    the same audio format the merged mp4 gets. Never on the per-GB proxy.
-    """
-    # SSRF guard: block non-http(s) schemes and private/loopback/metadata hosts
-    # before handing the URL to yt-dlp.
-    from security_utils import assert_public_url
-    assert_public_url(url)
-    # Throwaway hosts agents fall back to (tmpfiles.org) hand out short-lived
-    # signed links; refresh through the host's page so yt-dlp gets the file.
-    import file_hosts
-    url = file_hosts.resolve(url)
-    # Cloud mode rejects these at the probe; this is the self-host path.
-    from yt_clients import NotASingleVideo, youtube_non_video_reason
-    reason = youtube_non_video_reason(url)
-    if reason:
-        raise NotASingleVideo(f"This link is {reason}.")
-
-    print(f"🔍 Debug: yt-dlp version: {yt_dlp.version.__version__}")
-    print("📥 Downloading video from YouTube...")
-    step_start_time = time.time()
-
-    cookies_path = '/app/cookies.txt'
-    cookies_env = os.environ.get("YOUTUBE_COOKIES")
-    if cookies_env:
-        print("🍪 Found YOUTUBE_COOKIES env var, creating cookies file inside container...")
-        try:
-            with open(cookies_path, 'w') as f:
-                f.write(cookies_env)
-            if os.path.exists(cookies_path):
-                 # Never print file CONTENT here: with a headerless cookies
-                 # blob this would leak live YouTube session cookies to logs.
-                 print(f"   Debug: Cookies file created. Size: {os.path.getsize(cookies_path)} bytes")
-        except Exception as e:
-            print(f"⚠️ Failed to write cookies file: {e}")
-            cookies_path = None
-    else:
-        cookies_path = None
-        print("⚠️ YOUTUBE_COOKIES env var not found.")
-    
-    # Optional HTTP proxy. Set PROXY_URL to route downloads through it; unset
-    # (self-host) goes direct as before.
-    _proxy = os.environ.get("PROXY_URL", "").strip() or None
-    if _proxy:
-        print("🌐 Using proxy for download.")
-
-    # Flat-rate static ISP proxies (STATIC_PROXY_URLS, comma-separated), tried
-    # BEFORE the per-GB proxy: dedicated IPs with unlimited traffic, so their
-    # bandwidth costs nothing per job and carries no 720p cost cap. Rotated per
-    # job to spread load (and YouTube's attention) across the pool. PROXY_URL
-    # stays the paid last resort — with STATIC_PROXY_URLS unset the behavior is
-    # byte-identical to before.
-    _statics = [p.strip() for p in
-                os.environ.get("STATIC_PROXY_URLS", "").split(",") if p.strip()]
-    if _statics:
-        import random as _random
-        k = _random.randrange(len(_statics))
-        _statics = _statics[k:] + _statics[:k]
-        print(f"🌐 {len(_statics)} static ISP proxies configured.")
-
-    # Two download strategies, tried in order so a break in the HD path degrades
-    # gracefully instead of failing the whole job: an HD attempt first, then a
-    # conservative fallback (also the only strategy for self-host).
-    _bgutil_http = os.environ.get("BGUTIL_BASE_URL", "").strip()
-    _bgutil_script = os.environ.get("BGUTIL_SCRIPT_PATH", "").strip()
-    # Client lists live in yt_clients.py (shared with the duration probe):
-    # explicit `default,mweb` because the authed defaults alone return
-    # "Video unavailable" on a share of videos, from every IP, and that was
-    # what fed the per-GB proxy (6-sep-2026, verified in the prod container).
-    from yt_clients import hd_extractor_args, fallback_extractor_args
-    hd_args = hd_extractor_args(_bgutil_http, _bgutil_script)
-    fallback_args = fallback_extractor_args(_bgutil_http, _bgutil_script)
-
-    # Cap at 720p ONLY when the bytes actually go through the PER-GB paid proxy
-    # — that cap exists to control bandwidth cost, and the direct attempt and
-    # the flat-rate static proxies have none.
-    #
-    # This is per-attempt on purpose. Deciding it once from `_proxy` capped the
-    # DIRECT attempt too, so with DIRECT_FIRST=1 (which serves most downloads)
-    # every YouTube source arrived at 720p and, since the reframe inherits the
-    # source height, 80% of delivered clips came out 406x720 (audited 25-jul-2026).
-    def _hd_fmt_for(capped):
-        if capped:
-            return ('bestvideo[vcodec^=avc1][height<=720][ext=mp4]+bestaudio[ext=m4a]/'
-                    'bestvideo[vcodec^=avc1][height<=720]+bestaudio/'
-                    'best[height<=720][ext=mp4]/best[height<=720]/best')
-        return ('bestvideo[vcodec^=avc1][height<=1080][ext=mp4]+bestaudio[ext=m4a]/'
-                'bestvideo[vcodec^=avc1][height<=1080]+bestaudio/'
-                'best[height<=1080][ext=mp4]/best[ext=mp4]/best')
-
-    def _base_opts(extractor_args, proxy, cookies=True):
-        return {
-            'quiet': False, 'verbose': True, 'no_warnings': False,
-            'cookiefile': cookies_path if (cookies and cookies_path) else None,
-            'proxy': proxy, 'socket_timeout': 30, 'retries': 10, 'fragment_retries': 10,
-            'nocheckcertificate': True, 'cachedir': False,
-            # A `watch?v=X&list=...` link is the one video the user was
-            # watching, not the playlist: without this yt-dlp downloads every
-            # entry of the list into the SAME outtmpl (the title is the
-            # playlist's), paying for all of them and keeping the last.
-            'noplaylist': True,
-            'extractor_args': extractor_args,
-            'http_headers': {
-                'User-Agent': (
-                    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
-                    'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-                ),
-            },
-        }
-
-    # Wire bytes actually pulled through the (paid) proxy, summed across
-    # fragments/streams. Reported to app.py via the PROXY_BYTES= line below.
-    _dl_bytes = {"total": 0, "partial": 0}
-
-    def _progress_hook(d):
-        if d.get('status') == 'downloading':
-            # Bytes of a fragment still in flight: a failed attempt has
-            # already paid for these even though 'finished' never fires.
-            _dl_bytes["partial"] = int(d.get('downloaded_bytes') or 0)
-        elif d.get('status') == 'finished':
-            _dl_bytes["partial"] = 0
-            _dl_bytes["total"] += int(d.get('total_bytes')
-                                      or d.get('total_bytes_estimate')
-                                      or d.get('downloaded_bytes') or 0)
-
-    _early = {"started": False}
-
-    # A job only paid for so many minutes (MAX_SOURCE_MINUTES: the quota-wall
-    # offer; SOURCE_CAP_MINUTES: every metered job, a safety cap). yt-dlp used
-    # to fetch the whole source anyway and cap_source_duration cut it after:
-    # on a finished livestream (no duration, hours of 1080p60) that was GBs of
-    # proxy and a job stuck downloading for tens of minutes. Past the cap (or
-    # with no known duration) only the paid range plus a margin is fetched;
-    # cap_source_duration still makes the exact cut afterwards.
-    _range_cap = None
-    for _var, _margin in (("MAX_SOURCE_MINUTES", 5.0), ("SOURCE_CAP_MINUTES", 60.0)):
-        _raw = os.environ.get(_var, "").strip()
-        if _raw:
-            try:
-                _range_cap = float(_raw) * 60.0 + _margin
-            except ValueError:
-                pass
-            break
-
-    def _early_audio(info, extractor_args, proxy, cookies):
-        """Fetch the audio track alone and hand it to on_audio (background)."""
-        import copy
-        try:
-            opts = {
-                **_base_opts(extractor_args, proxy, cookies),
-                'quiet': True, 'verbose': False, 'noprogress': True,
-                'format': 'bestaudio[ext=m4a]/bestaudio',
-                'outtmpl': os.path.join(output_dir, '.early_audio.%(ext)s'),
-                'overwrites': True,
-            }
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                res = ydl.process_ie_result(copy.deepcopy(info), download=True)
-            path = ((res.get('requested_downloads') or [{}])[0].get('filepath')
-                    or res.get('filepath'))
-            if path and os.path.exists(path):
-                print(f"🎧 Audio ready ahead of the video: {os.path.basename(path)}")
-                on_audio(path, info.get('duration'))
-        except Exception as e:
-            print(f"   ℹ️ Early audio skipped ({type(e).__name__}: {e}) — "
-                  f"transcribing once the video is in.")
-
-    def _attempt(extractor_args, fmt, proxy, cookies=True):
-        _dl_bytes["total"] = 0
-        _dl_bytes["partial"] = 0
-        # Extracted ONCE, unprocessed, and handed to the download below: a
-        # plain ydl.download([url]) ran the whole extraction again (player
-        # clients, API JSON, m3u8), 4-9 s of round trips per attempt.
-        with yt_dlp.YoutubeDL(_base_opts(extractor_args, proxy, cookies)) as ydl:
-            info = ydl.extract_info(url, download=False, process=False)
-        sanitized = sanitize_filename(info.get('title', 'youtube_video'))
-        # Only when the whole source is far bigger than what was paid for: a
-        # ranged fetch goes through ffmpeg at ~1-2.5x realtime, while a native
-        # download of a source a bit over the cap takes seconds. A 21-min video
-        # on a 19-min cap took 8 min ranged against ~30 s whole (prod,
-        # 25-sep-2026); a finished 6.7 h livestream is ~13 GB whole.
-        ranged = False
-        if _range_cap:
-            _dur = info.get('duration')
-            ranged = not _dur or float(_dur) > max(3 * _range_cap, _range_cap + 2700)
-        # Once per download, and not on the per-GB proxy (that is paid bytes,
-        # and it is the last resort anyway). Not for a ranged download either:
-        # the early audio would be the whole source.
-        if (on_audio and not _early["started"] and info.get('formats') and not ranged
-                and not (_proxy and proxy == _proxy)):
-            _early["started"] = True
-            threading.Thread(target=_early_audio, args=(info, extractor_args, proxy, cookies),
-                             daemon=True).start()
-        expected = os.path.join(output_dir, f'{sanitized}.mp4')
-        if os.path.exists(expected):
-            os.remove(expected)
-        dl_opts = {
-            **_base_opts(extractor_args, proxy, cookies),
-            'format': fmt,
-            'outtmpl': os.path.join(output_dir, f'{sanitized}.%(ext)s'),
-            'merge_output_format': 'mp4', 'overwrites': True,
-            'progress_hooks': [_progress_hook],
-        }
-        if ranged:
-            from yt_dlp.utils import download_range_func
-            dl_opts['download_ranges'] = download_range_func(None, [(0, _range_cap)])
-            print(f"✂️ Source is {'of unknown length' if not info.get('duration') else 'longer than the paid minutes'}"
-                  f": downloading only the first {_range_cap / 60:.0f} min.")
-        with yt_dlp.YoutubeDL(dl_opts) as ydl:
-            if info.get('_type', 'video') == 'video' and info.get('formats'):
-                ydl.process_ie_result(info, download=True)
-            else:
-                ydl.download([url])
-        return sanitized
-
-    # DIRECT_FIRST=1: try the server's own IP before spending proxy bandwidth.
-    # Needs cookies + a PO-token provider — without both, YouTube flags the
-    # datacenter IP after the first request (verified in prod, 21-jul-2026).
-    _direct_first = (os.environ.get("DIRECT_FIRST", "").strip() == "1"
-                     and (_proxy or _statics) and hd_args and cookies_path)
-
-    # A fallback attempt runs anonymously when an HD attempt (with cookies)
-    # already failed on the same route: the account cookies are what narrows
-    # yt-dlp to the clients that die with "Video unavailable", and the
-    # anonymous defaults were measured at 1080p on the same static IP. With
-    # no HD path at all (self-host without a PO token provider) the fallback
-    # is the only attempt, so it keeps the cookies the operator configured.
-    # Every attempt asks for the same 1080p spec: the fallback used to ask
-    # for `best[ext=mp4]/best`, the best single-file format, which on
-    # YouTube is the 360p progressive one even with 1080p streams listed.
-    _skip_statics = os.environ.get("DOWNLOAD_SKIP_STATICS", "").strip() == "1"
-    if _skip_statics and _proxy and is_youtube_url(url):
-        print("🌐 The probe found the static IPs bot-checked for this video: "
-              "downloading through the paid proxy directly.")
-    attempts = [
-        (label,
-         fallback_args if label.startswith('fallback') else hd_args,
-         _hd_fmt_for(capped),
-         proxy,
-         not (label.startswith('fallback') and hd_args))
-        for label, capped, proxy in plan_download_attempts(
-            _direct_first, _statics, _proxy, bool(hd_args), youtube=is_youtube_url(url),
-            skip_statics=_skip_statics)
-    ]
-    if not is_youtube_url(url):
-        print("🌐 Direct file URL: downloading from the server's own IP (no proxy).")
-
-    sanitized_title = None
-    last_err = None
-    used_proxy = False
-    # Every attempt, with its bytes and failure text: printed as PROXY_ROUTE=
-    # below so app.py can keep a durable trail of WHY a job reached the paid
-    # proxy (the container log rotates within the hour; see cloud/proxy_ledger).
-    attempt_log = []
-    for label, ea, fmt, proxy, cookies in attempts:
-        # A 403 on the media fetch is usually transient: the googlevideo URL is
-        # bound to the IP that extracted it, and the residential proxy rotates
-        # its exit IP between requests. Retrying re-extracts and usually lands
-        # on a consistent IP (3 of 62 downloads hit this on 22-jul-2026).
-        for retry in range(2):
-            try:
-                print(f"📥 Download attempt: {label}" + (f" (retry {retry})" if retry else ""))
-                sanitized_title = _attempt(ea, fmt, proxy, cookies)
-                # Only bytes through the PER-GB proxy cost money; direct and
-                # the flat-rate static proxies are free bandwidth for the
-                # monthly counter's purposes.
-                used_proxy = proxy is not None and proxy == _proxy
-                attempt_log.append({"label": label, "ok": True,
-                                    "bytes": _dl_bytes["total"] + _dl_bytes["partial"],
-                                    "paid": used_proxy})
-                print(f"✅ Download succeeded ({label}).")
-                break
-            except Exception as e:
-                last_err = e
-                attempt_log.append({"label": label, "ok": False,
-                                    "bytes": _dl_bytes["total"] + _dl_bytes["partial"],
-                                    "paid": proxy is not None and proxy == _proxy,
-                                    "error": str(e)[:300]})
-                print(f"⚠️  Download attempt '{label}' failed: {str(e)[:200]}")
-                retryable = '403' in str(e) or 'Forbidden' in str(e)
-                if not retryable or retry == 1:
-                    break
-                time.sleep(3)
-        if sanitized_title is not None:
-            break
-        # The video itself is off limits: another route (or the paid proxy)
-        # cannot change that, so stop instead of spending every attempt.
-        if last_err is not None and _content_block(str(last_err)):
-            break
-
-    if sanitized_title is None and last_err is not None and _content_block(str(last_err)):
-        print(f"❌ {_content_block(str(last_err))}")
-        raise last_err
-
-    if sanitized_title is None:
-        import sys
-        error_msg = f"""
-❌ ================================================================= ❌
-❌ FATAL ERROR: YOUTUBE DOWNLOAD FAILED (all strategies)
-❌ ================================================================= ❌
-REASON: YouTube blocked the request or the download tooling is out of date.
-👇 SOLUTION FOR USER: download the video manually and use the 'Upload Video' tab.
-Technical Details: {str(last_err)}
-"""
-        print(error_msg, file=sys.stdout)
-        print(error_msg, file=sys.stderr)
-        sys.stdout.flush(); sys.stderr.flush()
-        time.sleep(0.5)
-        raise last_err
-
-    downloaded_file = os.path.join(output_dir, f'{sanitized_title}.mp4')
-    if not os.path.exists(downloaded_file):
-        for f in os.listdir(output_dir):
-            if f.startswith(sanitized_title) and f.endswith('.mp4'):
-                downloaded_file = os.path.join(output_dir, f)
-                break
-
-    # Paid bytes across EVERY attempt that used the per-GB proxy, failed ones
-    # included: a paid attempt that died after three 10 MB fragments was
-    # billed for them even though a later attempt won.
-    paid_bytes = sum(int(a.get("bytes") or 0) for a in attempt_log if a.get("paid"))
-    print("PROXY_ROUTE=" + json.dumps({
-        "winner": attempt_log[-1]["label"] if attempt_log and attempt_log[-1].get("ok") else None,
-        "paid_bytes": paid_bytes,
-        "attempts": attempt_log,
-    }, ensure_ascii=False))
-    if paid_bytes:
-        # Machine-parseable marker consumed by app.py's log reader for the
-        # monthly proxy-bandwidth counter. Not shown to clients (log filter).
-        print(f"PROXY_BYTES={paid_bytes}")
-    print(f"✅ Video downloaded in {time.time() - step_start_time:.2f}s: {downloaded_file}")
-    return downloaded_file, sanitized_title
 
 def finalize_clip_passthrough(input_video, final_output_video):
     """Keep the clip's native framing (for horizontal/16:9 output).
@@ -2311,12 +1902,9 @@ def get_visual_clips(video_path, video_duration, language="en"):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description="AutoCrop-Vertical with Viral Clip Detection.")
     
-    input_group = parser.add_mutually_exclusive_group(required=True)
-    input_group.add_argument('-i', '--input', type=str, help="Path to the input video file.")
-    input_group.add_argument('-u', '--url', type=str, help="YouTube URL to download and process.")
-    
+    parser.add_argument('-i', '--input', type=str, required=True,
+                        help="Path to the input video file.")
     parser.add_argument('-o', '--output', type=str, help="Output directory or file (if processing whole video).")
-    parser.add_argument('--keep-original', action='store_true', help="Keep the downloaded YouTube video.")
     parser.add_argument('--skip-analysis', action='store_true', help="Skip AI analysis and convert the whole video.")
     parser.add_argument('--format', type=str, default="auto", choices=["auto", "vertical", "horizontal", "square"],
                         help="Output aspect: vertical/auto (9:16), horizontal (keep 16:9), square (1:1).")
@@ -2358,76 +1946,21 @@ if __name__ == '__main__':
             os.makedirs(path, exist_ok=True)
         return path
     
-    # 1. Get Input Video
-    if args.url:
+    # 1. Get Input Video (local file only - the link download feature is removed)
+    input_video = args.input
+    video_title = os.path.splitext(os.path.basename(input_video))[0]
+
+    if args.output and not args.skip_analysis:
         # For multi-clip runs, treat --output as an OUTPUT DIRECTORY (create it if needed).
-        # For whole-video runs (--skip-analysis), --output can be a file path.
-        if args.output and not args.skip_analysis:
-            output_dir = _ensure_dir(args.output)
-        else:
-            # If output is a directory, use it; if it's a filename, use its directory; else default "."
-            if args.output and os.path.isdir(args.output):
-                output_dir = args.output
-            elif args.output and not os.path.isdir(args.output):
-                output_dir = os.path.dirname(args.output) or "."
-            else:
-                output_dir = "."
-        
-        # Transcription (and the Gemini pick) start on the audio track while the
-        # video is still downloading; see download_youtube_video(on_audio=).
-        # Not for a MAX_SOURCE_MINUTES job (the video is always cut, so the
-        # early words would cover too much), nor when a checkpoint or a
-        # precomputed transcript already has them. SOURCE_CAP_MINUTES is set on
-        # every metered job but only cuts a download clearly longer than the
-        # reservation; when it does, the early result is dropped below.
-        early = {"lock": threading.Lock(), "done": threading.Event(), "started": False,
-                 "abandoned": False, "invalid": False, "transcript": None, "clips": None}
-
-        def _early_work(audio_path, audio_duration):
-            try:
-                t = transcribe_video(audio_path)
-                early["transcript"] = t
-                if audio_duration and not speech_is_sparse(t, audio_duration):
-                    early["clips"] = get_viral_clips(t, audio_duration)
-            except Exception as e:
-                print(f"   ℹ️ Early transcription skipped ({type(e).__name__}: {e}).")
-                early["transcript"] = early["clips"] = None
-            finally:
-                early["done"].set()
-                try:
-                    os.remove(audio_path)
-                except OSError:
-                    pass
-
-        def _on_audio(audio_path, audio_duration):
-            with early["lock"]:
-                if early["abandoned"]:
-                    return
-                early["started"] = True
-            threading.Thread(target=_early_work, args=(audio_path, audio_duration),
-                             daemon=True).start()
-
-        use_early = (not args.skip_analysis and not args.transcript
-                     and os.environ.get("EARLY_AUDIO", "1").strip() != "0"
-                     and not os.environ.get("MAX_SOURCE_MINUTES", "").strip()
-                     and not os.path.exists(os.path.join(output_dir, TRANSCRIPT_CHECKPOINT)))
-        input_video, video_title = download_youtube_video(
-            args.url, output_dir, on_audio=_on_audio if use_early else None)
+        output_dir = _ensure_dir(args.output)
     else:
-        input_video = args.input
-        video_title = os.path.splitext(os.path.basename(input_video))[0]
-        
-        if args.output and not args.skip_analysis:
-            # For multi-clip runs, treat --output as an OUTPUT DIRECTORY (create it if needed).
-            output_dir = _ensure_dir(args.output)
+        # If output is a directory, use it; if it's a filename, use its directory; else default to input dir.
+        if args.output and os.path.isdir(args.output):
+            output_dir = args.output
+        elif args.output and not os.path.isdir(args.output):
+            output_dir = os.path.dirname(args.output) or os.path.dirname(input_video)
         else:
-            # If output is a directory, use it; if it's a filename, use its directory; else default to input dir.
-            if args.output and os.path.isdir(args.output):
-                output_dir = args.output
-            elif args.output and not os.path.isdir(args.output):
-                output_dir = os.path.dirname(args.output) or os.path.dirname(input_video)
-            else:
-                output_dir = os.path.dirname(input_video)
+            output_dir = os.path.dirname(input_video)
 
     if not os.path.exists(input_video):
         print(f"❌ Input file not found: {input_video}")
@@ -2448,9 +1981,6 @@ if __name__ == '__main__':
         _before = _stamp(input_video)
         input_video = cap_source_duration(input_video, os.environ["SOURCE_CAP_MINUTES"],
                                           safety=True)
-        # The cut rewrites the file in place: a new size/mtime means it happened.
-        if _stamp(input_video) != _before and globals().get("early") is not None:
-            early["invalid"] = True  # its words cover the part that was cut off
 
     # Layout choice is per SOURCE video, not per clip: one upload and one call
     # instead of one per clip, and the answer is a property of the material
@@ -2588,7 +2118,7 @@ if __name__ == '__main__':
             # The clip editor's re-render path needs to find the source video
             # again and reproduce the render settings, so record both. The
             # basename is enough — the file sits in the job dir (URL jobs with
-            # --keep-original) or in uploads/ (upload jobs).
+            # kept for the editor) or in uploads/ (upload jobs).
             clips_data['source_video'] = os.path.basename(input_video)
             clips_data['output_format'] = output_format
             if source_subtitle_band:
@@ -2721,10 +2251,6 @@ if __name__ == '__main__':
                 with open(metadata_file, 'w') as f:
                     json.dump(clips_data, f, indent=2)
 
-    # Clean up original if requested
-    if args.url and not args.keep_original and os.path.exists(input_video):
-        os.remove(input_video)
-        print(f"🗑️  Cleaned up downloaded video.")
     # The job finished: a later run in this directory must transcribe afresh.
     if not args.skip_analysis:
         clear_transcript_checkpoint(output_dir)

@@ -129,7 +129,7 @@ async function resolvePort() {
   return port;
 }
 
-async function waitForHealth(timeoutMs = 30000) {
+async function waitForHealth(timeoutMs = 180000) {
   const url = `http://127.0.0.1:${PORT}/health`;
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
@@ -199,7 +199,15 @@ function startBackend() {
         additionalArguments: [`--dw-desktop-token=${DESKTOP_TOKEN}`],
       },
     });
-  win.loadURL(`http://127.0.0.1:${PORT}/`);
+  // Loading placeholder first: the Python backend can take over a minute on a
+  // cold start (torch/mediapipe imports), and loadURL of a dead port is just a
+  // white window.
+  win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(
+    '<html><body style="margin:0;display:flex;align-items:center;justify-content:center;height:100vh;background:#0b0d12;color:#c9b07a;font:16px system-ui,sans-serif">' +
+    '<div style="text-align:center"><div style="font-size:22px;margin-bottom:12px">DW-shorts</div>' +
+    '<div id="s">正在启动本地引擎…（首次启动可能需要 1–2 分钟）</div>' +
+    '<script>let i=0;setInterval(()=>{i++;document.getElementById("s").textContent="正在启动本地引擎"+".".repeat(1+(i%4))+"（首次启动可能需要 1–2 分钟）"},800)</script>' +
+    '</div></body></html>'));
   win.once('ready-to-show', () => win.show());
   win.on('closed', () => { win = null; });
 }
@@ -253,12 +261,12 @@ app.whenReady().then(async () => {
     console.error(`[main] ${e.message}`);
   }
   startBackend();
+  createWindow();           // loading placeholder immediately
   const ok = await waitForHealth();
   if (ok) {
-    createWindow();
+    if (win && !win.isDestroyed()) win.loadURL(`http://127.0.0.1:${PORT}/`);
   } else {
     // Show the error page with the backend log tail so the user isn't stranded.
-    createWindow();
     if (win) win.webContents.once('did-finish-load', () =>
       win.webContents.send('backend:failed'));
   }

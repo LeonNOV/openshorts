@@ -34,6 +34,16 @@ def _post(path, payload=None, headers=None):
     return asyncio.run(_run())
 
 
+def _post_file(path="/api/process", data=None, headers=None):
+    async def _run():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
+            return await client.post(
+                path, files={"file": ("src.mp4", b"fake-bytes", "video/mp4")},
+                data=data or {"acknowledged": "true"}, headers=headers or {})
+    return asyncio.run(_run())
+
+
 # --- the LLM provider ------------------------------------------------------
 
 class TestLlmProvider:
@@ -62,10 +72,7 @@ class TestLlmProvider:
         moment picker would look for a Gemini key that is not there."""
         monkeypatch.setenv("GEMINI_API_KEY", "")
         monkeypatch.setenv("UPLOAD_POST_API_KEY", "x")
-        resp = _post("/api/process",
-                     {"url": "https://www.youtube.com/watch?v=ok",
-                      "acknowledged": True},
-                     headers={"X-DeepSeek-Key": "sk-user"})
+        resp = _post_file(headers={"X-DeepSeek-Key": "sk-user"})
         assert resp.status_code == 200
         env = app_module.jobs[resp.json()["job_id"]]["env"]
         assert env["LLM_PROVIDER"] == "deepseek"
@@ -77,10 +84,7 @@ class TestLlmProvider:
         monkeypatch.setenv("GEMINI_API_KEY", "env-gemini")
         monkeypatch.setenv("DEEPSEEK_API_KEY", "env-deepseek")
         monkeypatch.setenv("UPLOAD_POST_API_KEY", "x")
-        resp = _post("/api/process",
-                     {"url": "https://www.youtube.com/watch?v=ok",
-                      "acknowledged": True},
-                     headers={"X-Gemini-Key": "sk-gemini"})
+        resp = _post_file(headers={"X-Gemini-Key": "sk-gemini"})
         assert resp.status_code == 200
         env = app_module.jobs[resp.json()["job_id"]]["env"]
         assert env["GEMINI_API_KEY"] == "sk-gemini"
@@ -92,9 +96,7 @@ class TestLlmProvider:
         monkeypatch.setenv("DEEPSEEK_API_KEY", "")
         monkeypatch.setenv("LLM_BASE_URL", "")
         monkeypatch.setenv("LLM_PROVIDER", "")
-        resp = _post("/api/process",
-                     {"url": "https://www.youtube.com/watch?v=ok",
-                      "acknowledged": True})
+        resp = _post_file()
         assert resp.status_code == 400
 
     def test_a_deepseek_job_keeps_the_gemini_key_out(self, monkeypatch):
@@ -106,10 +108,7 @@ class TestLlmProvider:
         """
         monkeypatch.setenv("GEMINI_API_KEY", "")
         monkeypatch.setenv("UPLOAD_POST_API_KEY", "x")
-        resp = _post("/api/process",
-                     {"url": "https://www.youtube.com/watch?v=ok",
-                      "acknowledged": True},
-                     headers={"X-DeepSeek-Key": "sk-user"})
+        resp = _post_file(headers={"X-DeepSeek-Key": "sk-user"})
         assert resp.status_code == 200
         env = app_module.jobs[resp.json()["job_id"]]["env"]
         assert env["DEEPSEEK_API_KEY"] == "sk-user"
@@ -120,10 +119,7 @@ class TestLlmProvider:
         frame-based ones — so the child needs both, each in its own slot."""
         monkeypatch.setenv("GEMINI_API_KEY", "")
         monkeypatch.setenv("UPLOAD_POST_API_KEY", "x")
-        resp = _post("/api/process",
-                     {"url": "https://www.youtube.com/watch?v=ok",
-                      "acknowledged": True},
-                     headers={"X-DeepSeek-Key": "sk-user",
+        resp = _post_file(headers={"X-DeepSeek-Key": "sk-user",
                               "X-Gemini-Key": "sk-gemini"})
         assert resp.status_code == 200
         env = app_module.jobs[resp.json()["job_id"]]["env"]

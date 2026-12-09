@@ -1,5 +1,12 @@
 # Autopilot (`cloud/autopilot.py`, dashboard tab "Autopilot")
 
+> **Status: not started by `app.py` any more.** Autopilot's only ingest was a
+> link download (`POST /api/process` with `url`), and link download is removed,
+> so every claim would 403 as `url_ingest_disabled`. The module, its API and the
+> tab stay in the tree so a future ingest path can switch it back on
+> (`cloud.autopilot.start(app, ...)` in the billing lifespan). The notes below
+> describe that design.
+
 Cloud-only: every new video on the user's connected YouTube channel becomes clips
 on its own, and optionally the best ones are scheduled on their socials, one a
 day. Paid plans only (it spends minutes unattended).

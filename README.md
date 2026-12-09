@@ -23,7 +23,7 @@ Two people on camera? OpenShorts stacks them instead of shrinking the wide shot,
 | **Speed** | 5 to 8 min per 8-min video on CPU | About 50s on our NVIDIA GPU |
 | **API keys** | Bring your own Gemini, ElevenLabs, fal.ai | Gemini included, nothing to set up |
 | **Watermark / limits** | None, ever | Watermark and 20 min/mo on the free plan, neither on paid |
-| **Setup** | Docker, 8GB+ RAM, model downloads | Sign in and paste a link |
+| **Setup** | Docker, 8GB+ RAM, model downloads | Sign in and upload a file |
 | **MCP / API for agents** | Same `/mcp` endpoint, but only while your machine is on | Always-on endpoint at [mcp.openshorts.app](https://www.openshorts.app/mcp), API keys in one click |
 | **Your data** | Your server | Ours |
 
@@ -314,7 +314,7 @@ know:
 ## Technical Pipeline
 
 ### Clip Generator
-1. **Ingest** — Local video upload (or self-hosted URL ingest via yt-dlp)
+1. **Ingest** — Local video upload (link / URL download is not supported)
 2. **Transcribe** — faster-whisper with word-level timestamps
 3. **Detect** — PySceneDetect for scene boundaries
 4. **Analyze** — Gemini identifies 3-15 viral moments (15-60s each)
@@ -418,7 +418,7 @@ openclaw skills install @mutonby/openshorts
 
 ### n8n
 
-An importable workflow (video URL in, published-ready clips out, no polling)
+An importable workflow (video upload in, published-ready clips out, no polling)
 lives in [`examples/n8n/`](examples/n8n/).
 
 ---
@@ -427,7 +427,7 @@ lives in [`examples/n8n/`](examples/n8n/).
 
 | Layer | Technology |
 |-------|-----------|
-| Backend | Python 3.11, FastAPI, google-genai, faster-whisper, ultralytics (YOLOv8), mediapipe, opencv-python, yt-dlp, FFmpeg, httpx |
+| Backend | Python 3.11, FastAPI, google-genai, faster-whisper, ultralytics (YOLOv8), mediapipe, opencv-python, FFmpeg, httpx |
 | Frontend | React 18, Vite 4, Tailwind CSS 3.4 |
 | AI APIs | Google Gemini, fal.ai (Flux, Hailuo, VEED, Kling), ElevenLabs |
 | Infrastructure | Docker + Docker Compose, AWS S3 |

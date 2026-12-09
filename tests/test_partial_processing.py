@@ -105,12 +105,14 @@ class TestFreeOverflow:
 # --------------------------------------------------------------------------- #
 # Endpoint: max_minutes reaches the reservation, the cut reaches the job
 # --------------------------------------------------------------------------- #
-def _post_process(json_body):
+def _post_process(form_body):
     async def _do():
         transport = httpx.ASGITransport(app=app_module.app)
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
-            return await client.post("/api/process", json=json_body,
-                                     headers={"X-Gemini-Key": "test-key"})
+            return await client.post(
+                "/api/process",
+                files={"file": ("src.mp4", b"fake-bytes", "video/mp4")},
+                data=form_body, headers={"X-Gemini-Key": "test-key"})
     return asyncio.run(_do())
 
 
@@ -133,16 +135,14 @@ def dirs(tmp_path, monkeypatch):
     monkeypatch.setattr(app_module, "jobs", {})
     monkeypatch.setattr(app_module, "job_queue", asyncio.PriorityQueue())
 
-    async def _probe(url):
-        return {"max_height": 1080, "duration": 45 * 60}
-    monkeypatch.setattr(app_module, "_probe_youtube_quality", _probe)
+    monkeypatch.setattr(app_module, "_media_duration_seconds", lambda p: 45 * 60)
     return out_root, up_root
 
 
 def _stub_reservation(monkeypatch, partial):
     seen = {}
 
-    async def _reserve(request, url, input_path, job_id, max_minutes=None):
+    async def _reserve(request, input_path, job_id, max_minutes=None):
         seen["max_minutes"] = max_minutes
         return 7, 1, "res-1", "free", partial
     monkeypatch.setattr(app_module, "reserve_process_minutes", _reserve)
@@ -153,11 +153,10 @@ def test_max_minutes_reaches_the_reservation_and_the_job(dirs, monkeypatch):
     out_root, _ = dirs
     partial = {"processed_minutes": 20, "total_minutes": 45}
     seen = _stub_reservation(monkeypatch, partial)
-    resp = _post_process({"url": "https://www.youtube.com/watch?v=long",
-                          "acknowledged": True, "max_minutes": 20})
+    resp = _post_process({"acknowledged": "true", "max_minutes": "20"})
     assert resp.status_code == 200, resp.text
     body = resp.json()
-    assert seen["max_minutes"] == 20
+    assert int(seen["max_minutes"]) == 20
     assert body["partial"] == partial
     job = app_module.jobs[body["job_id"]]
     assert job["env"]["MAX_SOURCE_MINUTES"] == "20"
@@ -172,7 +171,7 @@ def test_max_minutes_reaches_the_reservation_and_the_job(dirs, monkeypatch):
 
 def test_whole_video_job_is_untouched(dirs, monkeypatch):
     _stub_reservation(monkeypatch, None)
-    resp = _post_process({"url": "https://www.youtube.com/watch?v=ok", "acknowledged": True})
+    resp = _post_process({"acknowledged": "true"})
     assert resp.status_code == 200
     job = app_module.jobs[resp.json()["job_id"]]
     assert "MAX_SOURCE_MINUTES" not in job["env"]
