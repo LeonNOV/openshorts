@@ -108,12 +108,26 @@ function downloadOnce(url, dest, label, minBytesPerSecond) {
         const fail = (err) => {
           if (settled) return;
           settled = true;
+          clearTimeout(stallTimer);
           out.destroy();
           reject(err);
         };
 
+        // Stall watchdog: a transfer that stops sending bytes without
+        // closing (the 99% hang that ate a 90-minute CI run) must not wait
+        // for the job timeout. 90s of silence is not a slow CDN — that is
+        // a dead connection.
+        const STALL_MS = 90000;
+        let stallTimer = setTimeout(() => {
+          fail(new Error(`stalled: no data for ${STALL_MS / 1000}s after ${got} bytes`));
+        }, STALL_MS);
+
         res.on('data', (chunk) => {
           got += chunk.length;
+          clearTimeout(stallTimer);
+          stallTimer = setTimeout(() => {
+            fail(new Error(`stalled: no data for ${STALL_MS / 1000}s after ${got} bytes`));
+          }, STALL_MS);
           const now = Date.now();
           if (now - lastLog > 1000) {
             lastLog = now;
@@ -146,6 +160,7 @@ function downloadOnce(url, dest, label, minBytesPerSecond) {
         out.on('finish', () => {
           if (settled) return;
           settled = true;
+          clearTimeout(stallTimer);
           if (total && got !== total) {
             reject(new Error(`short read: got ${got} of ${total} bytes`));
             return;

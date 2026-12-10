@@ -198,7 +198,9 @@ for (const source of urls) {
     fs.rmSync(extractDir, { recursive: true, force: true });
     fs.mkdirSync(extractDir, { recursive: true });
     await downloadTo(url, archive, 'ffmpeg');
+    console.log(`[build-ffmpeg] unpacking ${name}…`);
     unpack(archive, extractDir);
+    console.log(`[build-ffmpeg] unpacked ${name}`);
     const ff = findExe(extractDir, 'ffmpeg');
     if (!ff) throw new Error('ffmpeg not found in the archive');
     install(ff, path.join(binDir, ffName));

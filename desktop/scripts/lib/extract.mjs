@@ -34,9 +34,18 @@ function hasCommand(cmd) {
  * bsdtar reads every one of those, and it is present on macOS, on Linux and
  * on Windows 10 1803+ — so this is the one method that works everywhere.
  */
+// A hung unpack must not eat the whole CI budget: tar.exe on Windows has
+// stalled forever on a .tar.xz before (no output, no exit). 10 minutes is
+// generous for a 130 MB archive and still fails the source quickly enough
+// for the next URL in the list to get a turn.
+const EXTRACT_TIMEOUT_MS = 10 * 60 * 1000;
+
 export function extractTar(archive, dest) {
   fs.mkdirSync(dest, { recursive: true });
-  execFileSync('tar', ['-xf', archive, '-C', dest], { stdio: 'inherit' });
+  execFileSync('tar', ['-xf', archive, '-C', dest], {
+    stdio: 'inherit',
+    timeout: EXTRACT_TIMEOUT_MS,
+  });
 }
 
 /**
@@ -64,19 +73,21 @@ export function extractZip(zip, dest) {
   const strategies = [
     {
       name: 'tar',
-      run: () => execFileSync('tar', ['-xf', zip, '-C', dest], { stdio: 'inherit' }),
+      run: () => execFileSync('tar', ['-xf', zip, '-C', dest], {
+        stdio: 'inherit', timeout: EXTRACT_TIMEOUT_MS,
+      }),
     },
     {
       name: 'pwsh',
       run: () => execFileSync('pwsh', ['-NoProfile', '-Command', psScript], {
-        stdio: 'inherit',
+        stdio: 'inherit', timeout: EXTRACT_TIMEOUT_MS,
         env: { ...process.env, DW_ZIP: zip, DW_DEST: dest },
       }),
     },
     {
       name: 'powershell',
       run: () => execFileSync('powershell', ['-NoProfile', '-Command', psScript], {
-        stdio: 'inherit',
+        stdio: 'inherit', timeout: EXTRACT_TIMEOUT_MS,
         env: { ...process.env, DW_ZIP: zip, DW_DEST: dest },
       }),
     },
