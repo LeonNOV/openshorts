@@ -182,7 +182,7 @@ def _detector():
             # GENERAL (blurred-backdrop) layout are found too.
             _DETECTOR = mp.solutions.face_detection.FaceDetection(
                 model_selection=1, min_detection_confidence=0.5)
-        except (ImportError, AttributeError) as e:
+        except Exception as e:  # noqa: BLE001 - missing model file too
             print(f"⚠️ Hook placement: MediaPipe face detection unavailable "
                   f"({type(e).__name__}: {e}); keeping the old hook spot.")
             _DETECTOR = False

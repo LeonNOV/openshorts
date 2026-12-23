@@ -45,6 +45,12 @@ const ffmpeg = path.join(bundle, 'bin', isWin ? 'ffmpeg.exe' : 'ffmpeg');
 const ffprobe = path.join(bundle, 'bin', isWin ? 'ffprobe.exe' : 'ffprobe');
 const whisperModel = path.join(bundle, 'models', 'faster-whisper-small', 'model.bin');
 const yolo = path.join(bundle, 'models', 'yolov8n.pt');
+// The legacy BlazeFace graph is data inside site-packages; when it goes
+// missing (antivirus quarantine on Windows is the usual suspect) the job
+// dies at import with FileNotFoundError. Catch that here at build time too.
+const mpBinaryPb = path.join(
+  bundle, 'python', 'lib', 'python3.12', 'site-packages', 'mediapipe',
+  'modules', 'face_detection', 'face_detection_full_range_cpu.binarypb');
 
 let ok = true;
 function check(name, cond) {
@@ -56,6 +62,7 @@ check(`python interpreter found (${pyBin || 'none'})`, !!pyBin);
 check(`ffmpeg exists (${ffmpeg})`, fs.existsSync(ffmpeg));
 check(`ffprobe exists (${ffprobe})`, fs.existsSync(ffprobe));
 check(`whisper model.bin exists (${whisperModel})`, fs.existsSync(whisperModel));
+check(`mediapipe face_detection binarypb exists (${mpBinaryPb})`, fs.existsSync(mpBinaryPb));
 check(`yolo weights exist (${yolo})`, fs.existsSync(yolo));
 
 if (ok && pyBin) {

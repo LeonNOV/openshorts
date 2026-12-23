@@ -112,17 +112,32 @@ model = YOLO(os.environ.get("YOLO_MODEL_PATH", "yolov8n.pt"))
 # person detector, which is coarser (a person's box instead of a face box)
 # but keeps the pipeline working. mediapipe==0.10.14 on Python <= 3.12 — what
 # the Docker image and CI use — gives the precise face boxes.
-try:
-    mp_face_detection = mp.solutions.face_detection
-    face_detection = mp_face_detection.FaceDetection(model_selection=1, min_detection_confidence=0.5)
-    FACE_DETECTION_AVAILABLE = True
-except (AttributeError, ImportError) as e:
-    face_detection = None
-    FACE_DETECTION_AVAILABLE = False
-    print("⚠️ MediaPipe face detection unavailable "
-          f"({type(e).__name__}: {e}).")
-    print("   Framing falls back to YOLO person detection — coarser, but it works.")
-    print("   For the precise face boxes: use Python <= 3.12 with mediapipe==0.10.14.")
+def _load_face_detection():
+    """BlazeFace, or None when the runtime cannot start it.
+
+    Catches more than ImportError: on a Windows install the legacy
+    `mp.solutions` graph loads `face_detection_full_range_cpu.binarypb` from
+    site-packages, and when that file is missing (antivirus quarantine is a
+    common cause) `FaceDetection(...)` raises FileNotFoundError at import
+    time. Without this the whole pipeline crashed at startup instead of
+    falling back to YOLO.
+    """
+    try:
+        mp_fd = mp.solutions.face_detection
+        return mp_fd.FaceDetection(model_selection=1, min_detection_confidence=0.5)
+    except Exception as e:  # noqa: BLE001 - any failure means "use YOLO"
+        print("⚠️ MediaPipe face detection unavailable "
+              f"({type(e).__name__}: {e}).")
+        print("   Framing falls back to YOLO person detection — coarser, but it works.")
+        if isinstance(e, FileNotFoundError) or "binarypb" in str(e):
+            print("   Missing mediapipe model file (often antivirus): reinstall "
+                  "the app or add an exclusion for the mediapipe/modules "
+                  "folder inside the bundled python site-packages.")
+        return None
+
+
+face_detection = _load_face_detection()
+FACE_DETECTION_AVAILABLE = face_detection is not None
 
 # Consecutive detections a large target move must survive before the camera
 # follows it (see SmoothedCameraman.update_target). Env-overridable so the
