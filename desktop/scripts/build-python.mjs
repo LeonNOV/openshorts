@@ -161,6 +161,18 @@ const runtimeVerify = [
 ].join('; ');
 execFileSync(pyBin, ['-c', runtimeVerify], { stdio: 'inherit' });
 
+// The BlazeFace graph is plain data under mediapipe/modules — if pip ever
+// ships a wheel without it (or the installer loses it), FaceDetection raises
+// FileNotFoundError at app startup. Name the file explicitly so a future
+// failure says which path to restore instead of a bare trace.
+execFileSync(pyBin, ['-c',
+  'import os, mediapipe; ' +
+  'p = os.path.join(os.path.dirname(mediapipe.__file__), "modules", "face_detection", ' +
+  '"face_detection_full_range_cpu.binarypb"); ' +
+  'assert os.path.isfile(p), "missing " + p; ' +
+  'print("blazeface model:", p)'],
+  { stdio: 'inherit' });
+
 // 4) RELOCATION TEST — the whole point of using a relocatable interpreter.
 // Run the runtime from a DIFFERENT path and make sure the dependencies still
 // import. This catches any absolute path that leaked into the bundle, BEFORE
